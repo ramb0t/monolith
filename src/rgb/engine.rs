@@ -166,11 +166,19 @@ pub struct FrameOut {
     pub swatch_b: Option<Rgb>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Phases {
+    pub drift: f32,
+    pub breath: f32,
+    pub cpu: f32,
+    pub gpu: f32,
+}
+
 pub fn render_frame(
     cfg: &RgbConfig,
     profile: &str,
     user_brightness: f32,
-    t_sec: f32,
+    phases: Phases,
     hour: f32,
     cpu_c: f32,
     gpu_c: f32,
@@ -224,8 +232,7 @@ pub fn render_frame(
         let acc_c = acc.lerp(hot_p, smoothstep(heat) * 0.65);
 
         let load = cpu_load.max(gpu_load);
-        let period = lerp(10.0, 5.5, load);
-        let amp = lerp(0.08, 0.14, load);
+        let amp = lerp(0.06, 0.12, load);
         let brt = (base_brt * user_brightness * lerp(1.0, 1.15, heat)).min(1.0);
 
         let drams = dram_counts
@@ -237,7 +244,7 @@ pub fn render_frame(
                     .map(|i| {
                         let u = i as f32 / (n.saturating_sub(1).max(1)) as f32;
                         let c = cpu_p.lerp(cpu_s, u);
-                        let breath = 1.0 + amp * (TAU * (t_sec / period) + u * 1.2 + sp).sin();
+                        let breath = 1.0 + amp * (phases.breath + u * 1.2 + sp).sin();
                         encode_led(c, brt * breath, gamma, bexp)
                     })
                     .collect()
@@ -249,9 +256,9 @@ pub fn render_frame(
             .map(|i| {
                 let fan_idx = (i / 12) as f32;
                 let ang = TAU * ((i % 12) as f32 / 12.0) + fan_idx * 0.8;
-                let mix = 0.5 + 0.5 * (ang + TAU * (t_sec / 28.0)).sin();
+                let mix = 0.5 + 0.5 * (ang + phases.drift).sin();
                 let c = gpu_p.lerp(gpu_s, mix);
-                let breath = 1.0 + amp * (TAU * (t_sec / period) + fan_idx * 0.7).sin();
+                let breath = 1.0 + amp * (phases.breath + fan_idx * 0.7).sin();
                 encode_led(c, brt * breath, gamma, bexp)
             })
             .collect();
@@ -264,15 +271,16 @@ pub fn render_frame(
                 let is_vrm = i < 12;
                 let (p, s) = if is_vrm { (cpu_p, cpu_s) } else { (fan_p, fan_s) };
                 let ang = TAU * ((i % 12) as f32 / 12.0) + if is_vrm { 0.0 } else { 1.4 };
-                let mix = 0.5 + 0.5 * (ang + TAU * (t_sec / 28.0)).sin();
+                let mix = 0.5 + 0.5 * (ang + phases.drift).sin();
                 let c = p.lerp(s, mix);
-                let breath = 1.0 + amp * (TAU * (t_sec / period) + if is_vrm { 0.3 } else { 1.2 }).sin();
+                let breath = 1.0 + amp * (phases.breath + if is_vrm { 0.3 } else { 1.2 }).sin();
                 encode_led(c, brt * breath, gamma, bexp)
             })
             .collect();
 
-        let b_single = 1.0 + (amp * 0.5) * (TAU * (t_sec / period)).sin();
-        let single = encode_led(acc_c, brt * b_single, gamma, bexp);
+        // Keep onboard single LEDs steady (no breathing) so IT5711 doesn't receive
+        // frequent 0xCC 0x28 ApplyEffect commands, which briefly glitch the ARGB strips.
+        let single = encode_led(acc_c, brt, gamma, bexp);
 
         return FrameOut {
             drams,
@@ -313,10 +321,8 @@ pub fn render_frame(
         let cpu_col = sample_gradient(&CPU_STOPS, cpu_t);
         let gpu_col = sample_gradient(&GPU_STOPS, gpu_t);
 
-        let cpu_period = lerp(8.0, 2.8, cpu_load);
-        let gpu_period = lerp(8.0, 2.8, gpu_load);
-        let cpu_amp = lerp(0.04, 0.18, cpu_load);
-        let gpu_amp = lerp(0.04, 0.18, gpu_load);
+        let cpu_amp = lerp(0.04, 0.16, cpu_load);
+        let gpu_amp = lerp(0.04, 0.16, gpu_load);
 
         let drams = dram_counts
             .iter()
@@ -325,7 +331,7 @@ pub fn render_frame(
                     .map(|i| {
                         let u = i as f32 / (n.saturating_sub(1).max(1)) as f32;
                         let c = cpu_col.lerp(F3(1.0, 0.85, 0.65), 0.12 * u * cpu_load);
-                        let breath = 1.0 + cpu_amp * (TAU * (t_sec / cpu_period) + u * 1.4).sin();
+                        let breath = 1.0 + cpu_amp * (phases.cpu + u * 1.4).sin();
                         encode_led(c, brt * breath, gamma, bexp)
                     })
                     .collect()
@@ -336,7 +342,7 @@ pub fn render_frame(
         let dled1 = (0..d1)
             .map(|i| {
                 let ang = TAU * ((i % 12) as f32 / 12.0);
-                let breath = 1.0 + gpu_amp * (TAU * (t_sec / gpu_period) + ang).sin();
+                let breath = 1.0 + gpu_amp * (phases.gpu + ang).sin();
                 encode_led(gpu_col, brt * breath, gamma, bexp)
             })
             .collect();
@@ -348,14 +354,13 @@ pub fn render_frame(
             .map(|i| {
                 let ang = TAU * ((i % 12) as f32 / 12.0);
                 if i < 12 {
-                    let breath = 1.0 + cpu_amp * (TAU * (t_sec / cpu_period) + ang).sin();
+                    let breath = 1.0 + cpu_amp * (phases.cpu + ang).sin();
                     encode_led(cpu_col, brt * breath, gamma, bexp)
                 } else {
-                    let mix = 0.5 + 0.5 * (ang + TAU * (t_sec / 20.0)).sin();
+                    let mix = 0.5 + 0.5 * (ang + phases.drift).sin();
                     let c = cpu_col.lerp(gpu_col, mix);
-                    let p = cpu_period.min(gpu_period);
                     let a = cpu_amp.max(gpu_amp) * 0.6;
-                    let breath = 1.0 + a * (TAU * (t_sec / p) + ang * 0.5).sin();
+                    let breath = 1.0 + a * (phases.breath + ang * 0.5).sin();
                     encode_led(c, brt * breath, gamma, bexp)
                 }
             })
@@ -382,10 +387,10 @@ pub fn render_frame(
     }
 
     // Fixed profiles: comfy, focus, night
-    let (base_brt, p_hex, s_hex, a_hex, amp, period) = match profile {
-        "focus" => (0.48, "#ffe0bc", "#6ea8be", "#c8bca8", 0.0, 0.0),
-        "night" => (0.20, "#ff8024", "#cc4410", "#e05c18", 0.0, 0.0),
-        _ => (0.42, "#ff8a34", "#c44420", "#e06228", 0.08, 10.0), // comfy
+    let (base_brt, p_hex, s_hex, a_hex, amp) = match profile {
+        "focus" => (0.48, "#ffe0bc", "#6ea8be", "#c8bca8", 0.0),
+        "night" => (0.20, "#ff8024", "#cc4410", "#e05c18", 0.0),
+        _ => (0.42, "#ff8a34", "#c44420", "#e06228", 0.07), // comfy
     };
     let brt = (base_brt * user_brightness).min(1.0);
     let prim = F3::from_hex(p_hex);
@@ -399,8 +404,8 @@ pub fn render_frame(
                 .map(|i| {
                     let u = i as f32 / (n.saturating_sub(1).max(1)) as f32;
                     let c = prim.lerp(sec, u);
-                    let breath = if amp > 0.0 && period > 0.0 {
-                        1.0 + amp * (TAU * (t_sec / period) + u).sin()
+                    let breath = if amp > 0.0 {
+                        1.0 + amp * (phases.breath + u).sin()
                     } else {
                         1.0
                     };
@@ -417,8 +422,8 @@ pub fn render_frame(
                 let ang = TAU * ((i % ring) as f32 / ring as f32) + (i / ring) as f32 * 0.9;
                 let mix = 0.5 + 0.5 * ang.cos();
                 let c = prim.lerp(sec, mix);
-                let breath = if amp > 0.0 && period > 0.0 {
-                    1.0 + amp * (TAU * (t_sec / period) + ang * 0.5).sin()
+                let breath = if amp > 0.0 {
+                    1.0 + amp * (phases.breath + ang * 0.5).sin()
                 } else {
                     1.0
                 };

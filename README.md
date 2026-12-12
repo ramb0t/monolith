@@ -98,8 +98,8 @@ systemctl --user restart monolith
 | `[rgb]` | `default_profile` | `"ambient"` | Initial profile if no saved state exists |
 | `[rgb]` | `blank_on_lock` | `true` | Turn off RGB on screen lock / suspend |
 | `[rgb]` | `dled1` / `dled2` / `dled3` | `24` / `0` / `24` | Physical ARGB LED counts per header |
-| `[rgb]` | `update_hz` | `4.0` | RGB animation tick rate (skipped when static) |
-| `[rgb]` | `dram_min_interval_s` | `0.65` | Minimum interval between SMBus DRAM writes |
+| `[rgb]` | `update_hz` | `12.0` | RGB animation tick rate (1–30 Hz; skipped when static) |
+| `[rgb]` | `dram_min_interval_s` | `0.25` | Minimum interval between SMBus DRAM writes |
 
 ---
 

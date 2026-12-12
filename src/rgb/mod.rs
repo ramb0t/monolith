@@ -11,10 +11,12 @@ pub mod hw;
 use crate::config::RgbConfig;
 use chrono::Timelike;
 use engine::{
-    is_static_profile, is_valid_profile, profile_description, render_frame, rgb_hex, PROFILE_ORDER,
+    is_static_profile, is_valid_profile, profile_description, render_frame, rgb_hex, Phases,
+    PROFILE_ORDER,
 };
 use hw::Hardware;
 use serde::{Deserialize, Serialize};
+use std::f32::consts::TAU;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
@@ -198,8 +200,8 @@ fn worker_loop(
         );
     }
 
-    let t0 = Instant::now();
-    let tick = Duration::from_secs_f32(1.0 / cfg.update_hz.clamp(1.0, 20.0));
+    let mut last_tick = Instant::now();
+    let tick = Duration::from_secs_f32(1.0 / cfg.update_hz.clamp(1.0, 30.0));
     let dram_min_dt = Duration::from_secs_f32(cfg.dram_min_interval_s.clamp(0.1, 5.0));
     let mut last_dram_write = Instant::now() - dram_min_dt;
     let mut last_reopen = Instant::now();
@@ -213,6 +215,7 @@ fn worker_loop(
     let mut ema_gpu_c = 44.0f32;
     let mut ema_cpu_l = 0.0f32;
     let mut ema_gpu_l = 0.0f32;
+    let mut phases = Phases::default();
 
     while running.load(Ordering::Relaxed) {
         let loop_start = Instant::now();
@@ -281,10 +284,14 @@ fn worker_loop(
             continue;
         }
 
-        // Sample shared telemetry & smooth with EMA
+        // Sample shared telemetry & smooth with time-normalized EMA (tau ~ 2.5s)
+        let dt_s = loop_start.duration_since(last_tick).as_secs_f32().clamp(0.001, 0.5);
+        last_tick = loop_start;
+
         let tel = *telemetry.lock().unwrap_or_else(|e| e.into_inner());
         if tel.valid {
-            let a = cfg.ema_alpha.clamp(0.02, 1.0);
+            let tau = (0.45 / cfg.ema_alpha.clamp(0.02, 1.0)).clamp(0.5, 10.0);
+            let a = 1.0 - (-dt_s / tau).exp();
             if !ema_init {
                 ema_cpu_c = tel.cpu_temp_c;
                 ema_gpu_c = tel.gpu_temp_c;
@@ -355,12 +362,22 @@ fn worker_loop(
             continue;
         }
 
+        // Advance monotonic phase accumulators (immune to phase-whip when load fluctuates)
+        let max_load = cpu_l.max(gpu_l);
+        let breath_period = 10.0 + (5.5 - 10.0) * max_load;
+        let cpu_period = 8.0 + (2.8 - 8.0) * cpu_l;
+        let gpu_period = 8.0 + (2.8 - 8.0) * gpu_l;
+        phases.drift = (phases.drift + TAU * dt_s / 45.0).rem_euclid(TAU);
+        phases.breath = (phases.breath + TAU * dt_s / breath_period).rem_euclid(TAU);
+        phases.cpu = (phases.cpu + TAU * dt_s / cpu_period).rem_euclid(TAU);
+        phases.gpu = (phases.gpu + TAU * dt_s / gpu_period).rem_euclid(TAU);
+
         let dram_counts: Vec<usize> = hw.drams.iter().map(|d| d.led_count).collect();
         let frame = render_frame(
             &cfg,
             &profile,
             brightness,
-            t0.elapsed().as_secs_f32(),
+            phases,
             hour,
             cpu_c,
             gpu_c,

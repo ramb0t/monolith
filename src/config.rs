@@ -79,8 +79,8 @@ impl Default for RgbConfig {
             dled1: 24,
             dled2: 0,
             dled3: 24,
-            update_hz: 4.0,
-            dram_min_interval_s: 0.65,
+            update_hz: 12.0,
+            dram_min_interval_s: 0.25,
             gamma: 2.0,
             brightness_exp: 1.35,
             ema_alpha: 0.18,
@@ -135,7 +135,7 @@ impl Config {
                     c.sensors.poll_ms = c.sensors.poll_ms.clamp(100, 5000);
                     c.sensors.history_size = c.sensors.history_size.clamp(30, 600);
                     c.rgb.dram_addresses.retain(|&a| (0x08..=0x77).contains(&a));
-                    c.rgb.update_hz = c.rgb.update_hz.clamp(1.0, 20.0);
+                    c.rgb.update_hz = c.rgb.update_hz.clamp(1.0, 30.0);
                     c.rgb.dram_min_interval_s = c.rgb.dram_min_interval_s.clamp(0.1, 5.0);
                     c.rgb.gamma = c.rgb.gamma.clamp(0.5, 4.0);
                     c.rgb.brightness_exp = c.rgb.brightness_exp.clamp(0.5, 4.0);

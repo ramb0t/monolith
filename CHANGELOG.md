@@ -10,6 +10,13 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Tracked `10-drm-devices.conf` KWin GPU isolation drop-in in the repo.
 - Idempotent `./install.sh` and `./uninstall.sh` scripts (with `--no-build`, `--no-kwin`, `--no-udev`, and `--purge` flags).
 
+### Improved & Fixed
+- **Smoother, glitch-free chassis RGB animations**:
+  - Replaced stateless `t / period` phase calculations with monotonic `Phases` accumulators (`drift`, `breath`, `cpu`, `gpu`) so load changes never cause phase-whip jumps.
+  - Switched telemetry smoothing to a time-normalized EMA (`tau ≈ 2.5 s`) invariant to `update_hz`, and bumped defaults to `update_hz = 12.0` and `dram_min_interval_s = 0.25`.
+  - Kept onboard IT5711 single LEDs steady and added a 4-LSB deadband (except pure-black edges) in `It5711::write_single` to avoid unnecessary `0xCC 0x28` `ApplyEffect` packets that briefly glitch ARGB strips.
+  - Added 3× retry with 30 ms settle delay when verifying ENE DDR5 DRAM signatures over SMBus during startup/resume contention.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

@@ -303,8 +303,20 @@ impl It5711 {
     }
 
     fn write_single(&mut self, slot: usize, led_idx: u8, color: Rgb) -> Result<u32, String> {
-        if self.last_singles[slot] == Some(color) {
-            return Ok(0);
+        if let Some(prev) = self.last_singles[slot] {
+            if prev == color {
+                return Ok(0);
+            }
+            // Ignore tiny 1-3 LSB jitter on onboard single LEDs so we don't trigger
+            // IT5711 0xCC 0x28 ApplyEffect unnecessarily (which can briefly glitch ARGB strips).
+            // Always apply transitions to/from pure black immediately.
+            let is_black_edge = color == [0, 0, 0] || prev == [0, 0, 0];
+            let max_diff = prev[0].abs_diff(color[0])
+                .max(prev[1].abs_diff(color[1]))
+                .max(prev[2].abs_diff(color[2]));
+            if !is_black_edge && max_diff < 4 {
+                return Ok(0);
+            }
         }
         let [r, g, b] = color;
         let mut buf = [0u8; FUSION2_BUF_SIZE];
@@ -475,17 +487,40 @@ impl EneDram {
             last_leds: Vec::new(),
         };
 
-        // Safety check: confirm ENE signature before writing a single byte
-        let mut raw = [0u8; 16];
-        for (i, b) in raw.iter_mut().enumerate() {
-            *b = dev.reg_read(ENE_REG_DEVICE_NAME + i as u16)?;
+        // Safety check: confirm ENE signature before writing a single byte.
+        // Retry up to 3 times with a short settle pause in case SMBus was momentarily
+        // busy (e.g. right after blackout/restart or concurrent spd5118 thermal read).
+        let mut ver = String::new();
+        let mut verified = false;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(30));
+            }
+            let mut raw = [0u8; 16];
+            let mut ok = true;
+            for (i, b) in raw.iter_mut().enumerate() {
+                match dev.reg_read(ENE_REG_DEVICE_NAME + i as u16) {
+                    Ok(v) => *b = v,
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+            ver = String::from_utf8_lossy(&raw[..nul]).trim().to_string();
+            if ["AUDA0-", "AUMA0-", "DIMM_LED-", "LED-"]
+                .iter()
+                .any(|p| ver.starts_with(p))
+            {
+                verified = true;
+                break;
+            }
         }
-        let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-        let ver = String::from_utf8_lossy(&raw[..nul]).trim().to_string();
-        let valid_prefix = ["AUDA0-", "AUMA0-", "DIMM_LED-", "LED-"]
-            .iter()
-            .any(|p| ver.starts_with(p));
-        if !valid_prefix {
+        if !verified {
             return Err(format!(
                 "refusing non-ENE device at {bus_path} 0x{addr:02x} (got {ver:?})"
             ));
