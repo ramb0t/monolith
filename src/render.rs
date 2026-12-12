@@ -43,6 +43,7 @@ enum FontKind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Align {
     Left,
+    Center,
     Right,
 }
 
@@ -113,6 +114,7 @@ impl TextEngine {
         let baseline = y_top + ascent;
         let mut pen_x = match align {
             Align::Left => x,
+            Align::Center => x - self.measure_width(kind, px, text) * 0.5,
             Align::Right => x - self.measure_width(kind, px, text),
         };
 
@@ -170,6 +172,7 @@ pub struct AnimDirty {
     pub cpu_bar: bool,
     pub core_rows: [bool; 4],
     pub gpu_bars: bool,
+    pub cooling_gauges: bool,
     pub mem_bar: bool,
     pub disk_bar: bool,
     pub net_rx_ceil: bool,
@@ -186,6 +189,7 @@ impl AnimDirty {
             || self.core_rows[2]
             || self.core_rows[3]
             || self.gpu_bars
+            || self.cooling_gauges
             || self.mem_bar
             || self.disk_bar
             || self.net_rx_ceil
@@ -220,6 +224,7 @@ impl DirtyFlags {
                 cpu_bar: true,
                 core_rows: [true; 4],
                 gpu_bars: true,
+                cooling_gauges: true,
                 mem_bar: true,
                 disk_bar: true,
                 net_rx_ceil: true,
@@ -248,6 +253,10 @@ pub struct AnimState {
     pub cpu_cores: [f32; 32],
     pub gpu_pct: f32,
     pub gpu_vram_pct: f32,
+    pub pump_pct: f32,
+    pub cpu_fan_pct: f32,
+    pub case_fan_pct: f32,
+    pub vrm_fan_pct: f32,
     pub mem_pct: f32,
     pub disk_pct: f32,
     pub net_rx_ceil: f32,
@@ -265,6 +274,10 @@ impl AnimState {
             cpu_cores: [0.0; 32],
             gpu_pct: 0.0,
             gpu_vram_pct: 0.0,
+            pump_pct: 0.0,
+            cpu_fan_pct: 0.0,
+            case_fan_pct: 0.0,
+            vrm_fan_pct: 0.0,
             mem_pct: 0.0,
             disk_pct: 0.0,
             net_rx_ceil: 0.0,
@@ -282,12 +295,20 @@ impl AnimState {
         let tgt_tx = autoscale_target(&snap.hist_net_tx, 312_500_000.0);
         let tgt_dr = autoscale_target(&snap.hist_disk_r, 7000.0);
         let tgt_dw = autoscale_target(&snap.hist_disk_w, 7000.0);
+        let tgt_pump = snap.pump_pct.unwrap_or(0.0);
+        let tgt_rad = snap.cpu_fan_pct.unwrap_or(0.0);
+        let tgt_case = snap.case_fan_pct.unwrap_or(0.0);
+        let tgt_vrm = snap.vrm_fan_pct.unwrap_or(0.0);
 
         if !self.initialized {
             self.cpu_pct = snap.cpu_pct;
             self.cpu_cores = snap.cpu_cores;
             self.gpu_pct = snap.gpu_pct;
             self.gpu_vram_pct = snap.gpu_vram_pct;
+            self.pump_pct = tgt_pump;
+            self.cpu_fan_pct = tgt_rad;
+            self.case_fan_pct = tgt_case;
+            self.vrm_fan_pct = tgt_vrm;
             self.mem_pct = snap.mem_pct;
             self.disk_pct = snap.disk_pct;
             self.net_rx_ceil = tgt_rx;
@@ -299,6 +320,7 @@ impl AnimState {
                 cpu_bar: true,
                 core_rows: [true; 4],
                 gpu_bars: true,
+                cooling_gauges: true,
                 mem_bar: true,
                 disk_bar: true,
                 net_rx_ceil: true,
@@ -308,11 +330,16 @@ impl AnimState {
             };
         }
         let k = 1.0 - (-dt * 14.0).exp();
+        let k_cool = 1.0 - (-dt * 8.0).exp();
         let k_ceil = 1.0 - (-dt * 6.0).exp();
         let mut d = AnimDirty::default();
         d.cpu_bar = approach(&mut self.cpu_pct, snap.cpu_pct, k);
         d.gpu_bars |= approach(&mut self.gpu_pct, snap.gpu_pct, k);
         d.gpu_bars |= approach(&mut self.gpu_vram_pct, snap.gpu_vram_pct, k);
+        d.cooling_gauges |= approach(&mut self.pump_pct, tgt_pump, k_cool);
+        d.cooling_gauges |= approach(&mut self.cpu_fan_pct, tgt_rad, k_cool);
+        d.cooling_gauges |= approach(&mut self.case_fan_pct, tgt_case, k_cool);
+        d.cooling_gauges |= approach(&mut self.vrm_fan_pct, tgt_vrm, k_cool);
         d.mem_bar = approach(&mut self.mem_pct, snap.mem_pct, k);
         d.disk_bar = approach(&mut self.disk_pct, snap.disk_pct, k);
         d.net_rx_ceil = approach_ceiling(&mut self.net_rx_ceil, tgt_rx, k_ceil);
@@ -549,18 +576,18 @@ impl Renderer {
             }
         }
 
-        // ── CPU sparkline (4 Hz history, smooth 15 Hz oscilloscope scroll) ──
+        // ── CPU sparkline (4 Hz history, smooth 8 Hz oscilloscope scroll) ───
         let scroll = anim.graph_scroll;
         if f.full || f.poll.history || (f.graph_scroll && series_has_motion(&snap.hist_cpu)) {
             if !f.full {
-                self.restore_band(455, 598);
+                self.restore_band(455, 584);
             }
             draw_sparkline(
                 &mut self.canvas,
                 20.0,
                 462.0,
                 440.0,
-                128.0,
+                114.0,
                 &snap.hist_cpu,
                 0.0,
                 100.0,
@@ -572,16 +599,16 @@ impl Renderer {
         // ── GPU text (fast poll) ────────────────────────────────────────────
         if f.full || f.poll.fast {
             if !f.full {
-                self.restore_band(615, 756);
+                self.restore_band(601, 742);
             }
             if let Some(w) = snap.gpu_power_w {
                 let s = format!("{w:.0} W");
                 self.text
-                    .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 618.0, Align::Right, C_ACCENT_DIM, &s);
+                    .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 604.0, Align::Right, C_ACCENT_DIM, &s);
             }
             let gpu_pct_s = format!("{:.0}%", snap.gpu_pct.round());
             self.text
-                .draw(&mut self.canvas, FontKind::EBold, 58.0, 20.0, 652.0, Align::Left, C_TXT, &gpu_pct_s);
+                .draw(&mut self.canvas, FontKind::EBold, 58.0, 20.0, 638.0, Align::Left, C_TXT, &gpu_pct_s);
             if let Some(t) = snap.gpu_temp {
                 let s = format!("{t:.0}°C");
                 self.text.draw(
@@ -589,15 +616,15 @@ impl Renderer {
                     FontKind::Bold,
                     44.0,
                     460.0,
-                    658.0,
+                    644.0,
                     Align::Right,
-                    thermal_color(t, 72.0, 84.0),
+                    thermal_color(t, 64.0, 76.0),
                     &s,
                 );
             }
             let vram_s = format!("{:.1} / {:.1} GB", snap.gpu_vram_used_gb, snap.gpu_vram_total_gb);
             self.text
-                .draw(&mut self.canvas, FontKind::Reg, 20.0, 20.0, 724.0, Align::Left, C_TXT_DIM, &vram_s);
+                .draw(&mut self.canvas, FontKind::Reg, 20.0, 20.0, 710.0, Align::Left, C_TXT_DIM, &vram_s);
             if let Some(fan) = snap.gpu_fan_pct {
                 let fan_s = format!("FAN {fan}%");
                 let (fk, col) = if fan > 0 {
@@ -606,19 +633,19 @@ impl Renderer {
                     (FontKind::Reg, C_SUBTLE)
                 };
                 self.text
-                    .draw(&mut self.canvas, fk, 18.0, 460.0, 726.0, Align::Right, col, &fan_s);
+                    .draw(&mut self.canvas, fk, 18.0, 460.0, 712.0, Align::Right, col, &fan_s);
             }
         }
 
         // ── GPU bars (animated up to 60 FPS) ────────────────────────────────
         if f.full || f.anim.gpu_bars {
             if !f.full {
-                self.restore_band(760, 806);
+                self.restore_band(746, 792);
             }
             draw_bar(
                 &mut self.canvas,
                 20.0,
-                762.0,
+                748.0,
                 440.0,
                 20.0,
                 6.0,
@@ -629,7 +656,7 @@ impl Renderer {
             draw_bar(
                 &mut self.canvas,
                 20.0,
-                790.0,
+                776.0,
                 440.0,
                 13.0,
                 4.0,
@@ -642,14 +669,14 @@ impl Renderer {
         // ── GPU sparkline ───────────────────────────────────────────────────
         if f.full || f.poll.history || (f.graph_scroll && series_has_motion(&snap.hist_gpu)) {
             if !f.full {
-                self.restore_band(825, 942);
+                self.restore_band(811, 920);
             }
             draw_sparkline(
                 &mut self.canvas,
                 20.0,
-                832.0,
+                818.0,
                 440.0,
-                102.0,
+                94.0,
                 &snap.hist_gpu,
                 0.0,
                 100.0,
@@ -658,11 +685,10 @@ impl Renderer {
             );
         }
 
-        // ── COOLING card (1 Hz med poll: pump, rad, case, VRM fan + VRM temp) ─
+        // ── COOLING card header (1 Hz med poll: VRM temp) ───────────────────
         if f.full || f.poll.med {
             if !f.full {
-                self.restore_band(959, 991);
-                self.restore_band(1018, 1058);
+                self.restore_band(937, 969);
             }
             if let Some(vt) = snap.vrm_temp {
                 let s = format!("VRM {vt:.0}°C");
@@ -671,39 +697,111 @@ impl Renderer {
                     FontKind::Bold,
                     19.0,
                     460.0,
-                    963.0,
+                    941.0,
                     Align::Right,
                     thermal_color(vt, 65.0, 85.0),
                     &s,
                 );
             }
-            let cells: [(f32, Option<u32>, bool); 4] = [
-                (20.0, snap.pump_rpm, true),
-                (134.0, snap.cpu_fan_rpm, false),
-                (246.0, snap.case_fan_rpm, false),
-                (358.0, snap.vrm_fan_rpm, false),
+        }
+
+        // ── COOLING radial arc gauges (animated up to 60 FPS) ───────────────
+        if f.full || f.poll.med || f.anim.cooling_gauges {
+            if !f.full {
+                self.restore_band(972, 1056);
+            }
+            let gauges: [(f32, Option<f32>, f32, Option<u32>, bool); 4] = [
+                (75.0, snap.pump_pct, anim.pump_pct, snap.pump_rpm, true),
+                (185.0, snap.cpu_fan_pct, anim.cpu_fan_pct, snap.cpu_fan_rpm, false),
+                (295.0, snap.case_fan_pct, anim.case_fan_pct, snap.case_fan_rpm, false),
+                (405.0, snap.vrm_fan_pct, anim.vrm_fan_pct, snap.vrm_fan_rpm, false),
             ];
-            for (cx, rpm_opt, is_pump) in cells {
-                let (val_s, col) = match rpm_opt {
-                    Some(rpm) if is_pump && rpm < 400 => (format!("{rpm}"), C_CORAL),
-                    Some(rpm) if is_pump => (format!("{rpm}"), C_ACCENT_BRIGHT),
-                    Some(0) => ("0".into(), C_SUBTLE),
-                    Some(rpm) => (format!("{rpm}"), C_TXT),
-                    None => ("--".into(), C_SUBTLE),
-                };
-                self.text
-                    .draw(&mut self.canvas, FontKind::Bold, 25.0, cx, 1022.0, Align::Left, col, &val_s);
-                if rpm_opt.is_some() {
-                    let nw = self.text.measure_width(FontKind::Bold, 25.0, &val_s);
+            for (cx, pct_opt, anim_pct, rpm_opt, is_pump) in gauges {
+                let pump_fault = is_pump && rpm_opt.is_some_and(|r| r < 400);
+                if pump_fault {
+                    draw_cooling_gauge_arc(
+                        &mut self.canvas,
+                        cx,
+                        COOLING_GAUGE_CY,
+                        COOLING_GAUGE_R,
+                        1.0,
+                        C_CORAL,
+                        C_CORAL,
+                        (255, 170, 165),
+                    );
                     self.text.draw(
                         &mut self.canvas,
-                        FontKind::Reg,
-                        11.5,
-                        cx + nw + 3.0,
-                        1033.0,
-                        Align::Left,
+                        FontKind::EBold,
+                        20.0,
+                        cx,
+                        1012.0,
+                        Align::Center,
+                        C_CORAL,
+                        "ERR",
+                    );
+                    if let Some(rpm) = rpm_opt {
+                        let s = format!("{rpm}");
+                        self.text.draw(
+                            &mut self.canvas,
+                            FontKind::Bold,
+                            11.5,
+                            cx,
+                            1037.0,
+                            Align::Center,
+                            C_CORAL,
+                            &s,
+                        );
+                    }
+                } else if let Some(raw_pct) = pct_opt {
+                    let frac = (anim_pct / 100.0).clamp(0.0, 1.0);
+                    let (c_start, c_end, c_tip, pct_col) = cooling_gauge_colors(frac, is_pump);
+                    if frac > 0.005 {
+                        draw_cooling_gauge_arc(
+                            &mut self.canvas,
+                            cx,
+                            COOLING_GAUGE_CY,
+                            COOLING_GAUGE_R,
+                            frac,
+                            c_start,
+                            c_end,
+                            c_tip,
+                        );
+                    }
+                    let pct_s = format!("{:.0}%", raw_pct.round());
+                    let val_col = if raw_pct < 0.5 { C_SUBTLE } else { pct_col };
+                    self.text.draw(
+                        &mut self.canvas,
+                        FontKind::EBold,
+                        21.0,
+                        cx,
+                        1011.0,
+                        Align::Center,
+                        val_col,
+                        &pct_s,
+                    );
+                    if let Some(rpm) = rpm_opt {
+                        let s = format!("{rpm}");
+                        self.text.draw(
+                            &mut self.canvas,
+                            FontKind::Reg,
+                            11.5,
+                            cx,
+                            1037.0,
+                            Align::Center,
+                            C_SUBTLE,
+                            &s,
+                        );
+                    }
+                } else {
+                    self.text.draw(
+                        &mut self.canvas,
+                        FontKind::Bold,
+                        20.0,
+                        cx,
+                        1012.0,
+                        Align::Center,
                         C_SUBTLE,
-                        "RPM",
+                        "--",
                     );
                 }
             }
@@ -712,7 +810,7 @@ impl Renderer {
         // ── MEM text & DDR5 temps (1 Hz med poll) ───────────────────────────
         if f.full || f.poll.med {
             if !f.full {
-                self.restore_band(1071, 1162);
+                self.restore_band(1091, 1182);
             }
             if let Some((t_s, max_t)) = format_temps_compact(&snap.mem_temps) {
                 self.text.draw(
@@ -720,7 +818,7 @@ impl Renderer {
                     FontKind::Bold,
                     20.0,
                     460.0,
-                    1075.0,
+                    1095.0,
                     Align::Right,
                     thermal_color(max_t, 50.0, 62.0),
                     &t_s,
@@ -730,44 +828,44 @@ impl Renderer {
             let mem_tot_s = format!("{:.1} GB", snap.mem_total_gb);
             let mem_pct_s = format!("{:.0}%", snap.mem_pct.round());
             self.text
-                .draw(&mut self.canvas, FontKind::Bold, 30.0, 20.0, 1108.0, Align::Left, C_ACCENT, &mem_used_s);
+                .draw(&mut self.canvas, FontKind::Bold, 30.0, 20.0, 1128.0, Align::Left, C_ACCENT, &mem_used_s);
             let used_w = self.text.measure_width(FontKind::Bold, 30.0, &mem_used_s);
             self.text.draw(
                 &mut self.canvas,
                 FontKind::Reg,
                 13.0,
                 20.0 + used_w + 8.0,
-                1120.0,
+                1140.0,
                 Align::Left,
                 C_SUBTLE,
                 "used",
             );
             self.text
-                .draw(&mut self.canvas, FontKind::Reg, 16.0, 20.0, 1142.0, Align::Left, C_TXT_DIM, &mem_tot_s);
+                .draw(&mut self.canvas, FontKind::Reg, 16.0, 20.0, 1162.0, Align::Left, C_TXT_DIM, &mem_tot_s);
             let tot_w = self.text.measure_width(FontKind::Reg, 16.0, &mem_tot_s);
             self.text.draw(
                 &mut self.canvas,
                 FontKind::Reg,
                 13.0,
                 20.0 + tot_w + 8.0,
-                1144.0,
+                1164.0,
                 Align::Left,
                 C_SUBTLE,
                 "total",
             );
             self.text
-                .draw(&mut self.canvas, FontKind::Bold, 42.0, 460.0, 1108.0, Align::Right, C_TXT, &mem_pct_s);
+                .draw(&mut self.canvas, FontKind::Bold, 42.0, 460.0, 1128.0, Align::Right, C_TXT, &mem_pct_s);
         }
 
         // ── MEM bar (animated) ──────────────────────────────────────────────
         if f.full || f.anim.mem_bar {
             if !f.full {
-                self.restore_band(1164, 1185);
+                self.restore_band(1184, 1205);
             }
             draw_bar(
                 &mut self.canvas,
                 20.0,
-                1166.0,
+                1186.0,
                 440.0,
                 17.0,
                 5.0,
@@ -780,12 +878,12 @@ impl Renderer {
         // ── MEM sparkline ───────────────────────────────────────────────────
         if f.full || f.poll.history || (f.graph_scroll && series_has_motion(&snap.hist_mem)) {
             if !f.full {
-                self.restore_band(1185, 1228);
+                self.restore_band(1205, 1248);
             }
             draw_sparkline(
                 &mut self.canvas,
                 20.0,
-                1188.0,
+                1208.0,
                 440.0,
                 34.0,
                 &snap.hist_mem,
@@ -799,15 +897,15 @@ impl Renderer {
         // ── NET text (fast poll) + sparklines ───────────────────────────────
         if f.full || f.poll.fast {
             if !f.full {
-                self.restore_band(1273, 1301);
-                self.restore_band(1399, 1427);
+                self.restore_band(1293, 1321);
+                self.restore_band(1414, 1442);
             }
             let rx_s = format_rate_bps(snap.net_rx_bps);
             let tx_s = format_rate_bps(snap.net_tx_bps);
             self.text
-                .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 1276.0, Align::Right, C_ACCENT, &rx_s);
+                .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 1296.0, Align::Right, C_ACCENT, &rx_s);
             self.text
-                .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 1402.0, Align::Right, C_ACCENT_DIM, &tx_s);
+                .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 1417.0, Align::Right, C_ACCENT_DIM, &tx_s);
         }
         if f.full
             || f.poll.history
@@ -815,15 +913,15 @@ impl Renderer {
             || (f.graph_scroll && series_has_motion(&snap.hist_net_rx))
         {
             if !f.full {
-                self.restore_band(1301, 1398);
+                self.restore_band(1321, 1413);
             }
             if anim.net_rx_ceil > 0.0 {
                 draw_sparkline(
                     &mut self.canvas,
                     20.0,
-                    1304.0,
+                    1324.0,
                     440.0,
-                    90.0,
+                    85.0,
                     &snap.hist_net_rx,
                     0.0,
                     anim.net_rx_ceil,
@@ -832,7 +930,7 @@ impl Renderer {
                 );
                 let lbl = format!("max {}", format_rate_bps(anim.net_rx_ceil));
                 self.text
-                    .draw(&mut self.canvas, FontKind::Reg, 12.0, 456.0, 1306.0, Align::Right, C_SUBTLE, &lbl);
+                    .draw(&mut self.canvas, FontKind::Reg, 12.0, 456.0, 1326.0, Align::Right, C_SUBTLE, &lbl);
             }
         }
         if f.full
@@ -841,15 +939,15 @@ impl Renderer {
             || (f.graph_scroll && series_has_motion(&snap.hist_net_tx))
         {
             if !f.full {
-                self.restore_band(1427, 1528);
+                self.restore_band(1442, 1538);
             }
             if anim.net_tx_ceil > 0.0 {
                 draw_sparkline(
                     &mut self.canvas,
                     20.0,
-                    1430.0,
+                    1445.0,
                     440.0,
-                    90.0,
+                    85.0,
                     &snap.hist_net_tx,
                     0.0,
                     anim.net_tx_ceil,
@@ -858,14 +956,14 @@ impl Renderer {
                 );
                 let lbl = format!("max {}", format_rate_bps(anim.net_tx_ceil));
                 self.text
-                    .draw(&mut self.canvas, FontKind::Reg, 12.0, 456.0, 1432.0, Align::Right, C_SUBTLE, &lbl);
+                    .draw(&mut self.canvas, FontKind::Reg, 12.0, 456.0, 1447.0, Align::Right, C_SUBTLE, &lbl);
             }
         }
 
         // ── DISK drive temps (1 Hz med poll) ────────────────────────────────
         if f.full || f.poll.med {
             if !f.full {
-                self.restore_band(1543, 1575);
+                self.restore_band(1553, 1585);
             }
             if let Some((t_s, max_t)) = format_temps_compact(&snap.drive_temps) {
                 self.text.draw(
@@ -873,7 +971,7 @@ impl Renderer {
                     FontKind::Bold,
                     20.0,
                     460.0,
-                    1547.0,
+                    1557.0,
                     Align::Right,
                     thermal_color(max_t, 55.0, 70.0),
                     &t_s,
@@ -884,13 +982,13 @@ impl Renderer {
         // ── DISK usage text (3 s slow poll) & bar ───────────────────────────
         if f.full || f.poll.slow {
             if !f.full {
-                self.restore_band(1577, 1629);
+                self.restore_band(1587, 1639);
             }
             let disk_pct_s = format!("{:.0}%", snap.disk_pct.round());
             let disk_used_s = format!("{:.0} GB", snap.disk_used_gb);
             let disk_tot_s = format!("{:.0} GB", snap.disk_total_gb);
             self.text
-                .draw(&mut self.canvas, FontKind::Bold, 28.0, 20.0, 1586.0, Align::Left, C_TXT_DIM, &disk_used_s);
+                .draw(&mut self.canvas, FontKind::Bold, 28.0, 20.0, 1596.0, Align::Left, C_TXT_DIM, &disk_used_s);
             let du_w = self.text.measure_width(FontKind::Bold, 28.0, &disk_used_s);
             let of_s = format!("/ {disk_tot_s}");
             self.text.draw(
@@ -898,22 +996,22 @@ impl Renderer {
                 FontKind::Reg,
                 17.0,
                 20.0 + du_w + 8.0,
-                1597.0,
+                1607.0,
                 Align::Left,
                 C_SUBTLE,
                 &of_s,
             );
             self.text
-                .draw(&mut self.canvas, FontKind::Bold, 44.0, 460.0, 1578.0, Align::Right, C_TXT, &disk_pct_s);
+                .draw(&mut self.canvas, FontKind::Bold, 44.0, 460.0, 1588.0, Align::Right, C_TXT, &disk_pct_s);
         }
         if f.full || f.anim.disk_bar {
             if !f.full {
-                self.restore_band(1632, 1654);
+                self.restore_band(1642, 1664);
             }
             draw_bar(
                 &mut self.canvas,
                 20.0,
-                1634.0,
+                1644.0,
                 440.0,
                 18.0,
                 6.0,
@@ -926,15 +1024,15 @@ impl Renderer {
         // ── DISK I/O text (fast poll) + sparklines ──────────────────────────
         if f.full || f.poll.fast {
             if !f.full {
-                self.restore_band(1659, 1687);
-                self.restore_band(1785, 1813);
+                self.restore_band(1669, 1697);
+                self.restore_band(1790, 1818);
             }
             let dr_s = format!("{:.1}", snap.disk_read_mbs);
             let dw_s = format!("{:.1}", snap.disk_write_mbs);
             self.text
-                .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 1662.0, Align::Right, C_ACCENT, &dr_s);
+                .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 1672.0, Align::Right, C_ACCENT, &dr_s);
             self.text
-                .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 1788.0, Align::Right, C_ACCENT_DIM, &dw_s);
+                .draw(&mut self.canvas, FontKind::Bold, 22.0, 460.0, 1793.0, Align::Right, C_ACCENT_DIM, &dw_s);
         }
         if f.full
             || f.poll.history
@@ -942,15 +1040,15 @@ impl Renderer {
             || (f.graph_scroll && series_has_motion(&snap.hist_disk_r))
         {
             if !f.full {
-                self.restore_band(1687, 1783);
+                self.restore_band(1697, 1788);
             }
             if anim.disk_r_ceil > 0.0 {
                 draw_sparkline(
                     &mut self.canvas,
                     20.0,
-                    1690.0,
+                    1700.0,
                     440.0,
-                    86.0,
+                    81.0,
                     &snap.hist_disk_r,
                     0.0,
                     anim.disk_r_ceil,
@@ -959,7 +1057,7 @@ impl Renderer {
                 );
                 let lbl = format!("max {:.0} MB/s", anim.disk_r_ceil);
                 self.text
-                    .draw(&mut self.canvas, FontKind::Reg, 12.0, 456.0, 1692.0, Align::Right, C_SUBTLE, &lbl);
+                    .draw(&mut self.canvas, FontKind::Reg, 12.0, 456.0, 1702.0, Align::Right, C_SUBTLE, &lbl);
             }
         }
         if f.full
@@ -968,15 +1066,15 @@ impl Renderer {
             || (f.graph_scroll && series_has_motion(&snap.hist_disk_w))
         {
             if !f.full {
-                self.restore_band(1813, 1910);
+                self.restore_band(1818, 1910);
             }
             if anim.disk_w_ceil > 0.0 {
                 draw_sparkline(
                     &mut self.canvas,
                     20.0,
-                    1816.0,
+                    1821.0,
                     440.0,
-                    86.0,
+                    81.0,
                     &snap.hist_disk_w,
                     0.0,
                     anim.disk_w_ceil,
@@ -985,11 +1083,16 @@ impl Renderer {
                 );
                 let lbl = format!("max {:.0} MB/s", anim.disk_w_ceil);
                 self.text
-                    .draw(&mut self.canvas, FontKind::Reg, 12.0, 456.0, 1818.0, Align::Right, C_SUBTLE, &lbl);
+                    .draw(&mut self.canvas, FontKind::Reg, 12.0, 456.0, 1823.0, Align::Right, C_SUBTLE, &lbl);
             }
         }
     }
 }
+
+const COOLING_GAUGE_CY: f32 = 1026.0;
+const COOLING_GAUGE_R: f32 = 39.0;
+const COOLING_ARC_START_DEG: f32 = 150.0;
+const COOLING_ARC_SWEEP_DEG: f32 = 240.0;
 
 fn build_static_bg(text: &mut TextEngine, cfg: &SensorsConfig) -> Pixmap {
     let mut pm = Pixmap::new(W, H).expect("allocate static_bg");
@@ -997,12 +1100,12 @@ fn build_static_bg(text: &mut TextEngine, cfg: &SensorsConfig) -> Pixmap {
 
     let cards: [(f32, f32, Option<&str>, Option<&str>); 7] = [
         (2.0, 78.0, None, None),
-        (82.0, 608.0, Some("CPU"), Some(cfg.cpu_label.as_str())),
-        (612.0, 952.0, Some("GPU"), Some(cfg.gpu_label.as_str())),
-        (956.0, 1064.0, Some("COOLING"), Some("AIO + CASE")),
-        (1068.0, 1232.0, Some("MEM"), Some("DDR5")),
-        (1236.0, 1536.0, Some("NET"), Some(cfg.eth_interface.as_str())),
-        (1540.0, 1918.0, Some("DISK"), Some(cfg.disk_mount.as_str())),
+        (82.0, 594.0, Some("CPU"), Some(cfg.cpu_label.as_str())),
+        (598.0, 930.0, Some("GPU"), Some(cfg.gpu_label.as_str())),
+        (934.0, 1084.0, Some("COOLING"), Some("AIO + CASE")),
+        (1088.0, 1252.0, Some("MEM"), Some("DDR5")),
+        (1256.0, 1546.0, Some("NET"), Some(cfg.eth_interface.as_str())),
+        (1550.0, 1918.0, Some("DISK"), Some(cfg.disk_mount.as_str())),
     ];
 
     let margin = 8.0f32;
@@ -1060,30 +1163,33 @@ fn build_static_bg(text: &mut TextEngine, cfg: &SensorsConfig) -> Pixmap {
     // Static section sub-labels
     text.draw(&mut pm, FontKind::Bold, 14.0, 20.0, 276.0, Align::Left, C_ACCENT, "CCD0");
     text.draw(&mut pm, FontKind::Bold, 14.0, 20.0, 366.0, Align::Left, C_ACCENT_DIM, "CCD1");
-    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 814.0, Align::Left, C_SUBTLE, "GPU UTIL %");
+    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 800.0, Align::Left, C_SUBTLE, "GPU UTIL %");
 
-    // COOLING card column headers & vertical dividers
-    text.draw(&mut pm, FontKind::Bold, 13.0, 20.0, 999.0, Align::Left, C_ACCENT, "PUMP");
-    text.draw(&mut pm, FontKind::Bold, 13.0, 134.0, 999.0, Align::Left, C_SUBTLE, "RAD");
-    text.draw(&mut pm, FontKind::Bold, 13.0, 246.0, 999.0, Align::Left, C_SUBTLE, "CASE");
-    text.draw(&mut pm, FontKind::Bold, 13.0, 358.0, 999.0, Align::Left, C_SUBTLE, "VRM");
-    for dx in [126.0f32, 238.0, 350.0] {
-        fill_rect(&mut pm, dx, 1000.0, 1.0, 54.0, rgb(C_DIVIDER, 255));
+    // COOLING card radial gauge tracks, outer scale ticks, and labels
+    let gauge_specs: [(f32, &str, (u8, u8, u8)); 4] = [
+        (75.0, "PUMP", C_ACCENT),
+        (185.0, "RAD", C_TXT_DIM),
+        (295.0, "CASE", C_TXT_DIM),
+        (405.0, "VRM", C_TXT_DIM),
+    ];
+    for (cx, label, col) in gauge_specs {
+        draw_cooling_gauge_track(&mut pm, cx, COOLING_GAUGE_CY, COOLING_GAUGE_R);
+        text.draw(&mut pm, FontKind::Bold, 13.5, cx, 1058.0, Align::Center, col, label);
     }
 
-    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 1282.0, Align::Left, C_SUBTLE, "ETH  ↓");
-    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 1408.0, Align::Left, C_SUBTLE, "ETH  ↑");
-    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 1668.0, Align::Left, C_SUBTLE, "READ  MB/s");
-    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 1794.0, Align::Left, C_SUBTLE, "WRITE MB/s");
+    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 1302.0, Align::Left, C_SUBTLE, "ETH  ↓");
+    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 1423.0, Align::Left, C_SUBTLE, "ETH  ↑");
+    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 1678.0, Align::Left, C_SUBTLE, "READ  MB/s");
+    text.draw(&mut pm, FontKind::Reg, 13.0, 20.0, 1799.0, Align::Left, C_SUBTLE, "WRITE MB/s");
 
     // Subtle horizontal oscilloscope gridlines inside sparkline boxes
     for (gy, gh) in [
-        (462.0, 128.0),
-        (832.0, 102.0),
-        (1304.0, 90.0),
-        (1430.0, 90.0),
-        (1690.0, 86.0),
-        (1816.0, 86.0),
+        (462.0, 114.0),
+        (818.0, 94.0),
+        (1324.0, 85.0),
+        (1445.0, 85.0),
+        (1700.0, 81.0),
+        (1821.0, 81.0),
     ] {
         for frac in [0.25f32, 0.50, 0.75] {
             fill_rect(&mut pm, 20.0, (gy + gh * frac).round(), 440.0, 1.0, rgb(C_GRID, 255));
@@ -1093,6 +1199,156 @@ fn build_static_bg(text: &mut TextEngine, cfg: &SensorsConfig) -> Pixmap {
     }
 
     pm
+}
+
+fn cooling_gauge_colors(
+    frac: f32,
+    is_pump: bool,
+) -> ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) {
+    if is_pump {
+        if frac >= 0.50 {
+            (C_ACCENT, C_ACCENT_BRIGHT, (168, 255, 236), C_ACCENT_BRIGHT)
+        } else {
+            (C_ACCENT_DIM, C_ACCENT, C_ACCENT_BRIGHT, C_ACCENT_BRIGHT)
+        }
+    } else if frac >= 0.88 {
+        (C_AMBER, C_CORAL, (255, 168, 160), C_CORAL)
+    } else if frac >= 0.65 {
+        (C_ACCENT, C_AMBER, (255, 218, 132), C_AMBER)
+    } else if frac >= 0.35 {
+        (C_ACCENT_DIM, C_ACCENT_BRIGHT, (156, 252, 230), C_TXT)
+    } else {
+        ((24, 118, 104), C_ACCENT, C_ACCENT_BRIGHT, C_TXT)
+    }
+}
+
+fn draw_cooling_gauge_track(pm: &mut Pixmap, cx: f32, cy: f32, r: f32) {
+    // Full 240° recessed track arc
+    if let Some(track) = arc_path(cx, cy, r, COOLING_ARC_START_DEG, COOLING_ARC_SWEEP_DEG) {
+        let mut paint = Paint::default();
+        paint.set_color(rgb((19, 36, 35), 255));
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width: 10.0,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        pm.stroke_path(&track, &paint, &stroke, Transform::identity(), None);
+    }
+
+    // Subtle outer scale tick marks at 0%, 25%, 50%, 75%, 100%
+    let mut tb = PathBuilder::new();
+    for step in 0..=4 {
+        let deg = COOLING_ARC_START_DEG + COOLING_ARC_SWEEP_DEG * (step as f32 / 4.0);
+        let rad = deg.to_radians();
+        let (ca, sa) = (rad.cos(), rad.sin());
+        let r0 = r + 6.5;
+        let r1 = if step % 2 == 0 { r + 9.5 } else { r + 8.2 };
+        tb.move_to(cx + r0 * ca, cy + r0 * sa);
+        tb.line_to(cx + r1 * ca, cy + r1 * sa);
+    }
+    if let Some(ticks) = tb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(rgb(C_DIVIDER, 255));
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width: 1.5,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        pm.stroke_path(&ticks, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
+fn draw_cooling_gauge_arc(
+    pm: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    frac: f32,
+    c_start: (u8, u8, u8),
+    c_end: (u8, u8, u8),
+    c_tip: (u8, u8, u8),
+) {
+    let frac = frac.clamp(0.0, 1.0);
+    let sweep = (COOLING_ARC_SWEEP_DEG * frac).max(1.5);
+    let Some(path) = arc_path(cx, cy, r, COOLING_ARC_START_DEG, sweep) else {
+        return;
+    };
+
+    // Soft outer glow halo so active effort pops from across the room
+    let mut glow_paint = Paint::default();
+    glow_paint.set_color(rgb(c_end, 44));
+    glow_paint.anti_alias = true;
+    let glow_stroke = Stroke {
+        width: 16.0,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
+    };
+    pm.stroke_path(&path, &glow_paint, &glow_stroke, Transform::identity(), None);
+
+    // Crisp anti-aliased effort-colored gradient arc
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    if let Some(grad) = LinearGradient::new(
+        Point::from_xy(cx - r, cy),
+        Point::from_xy(cx + r, cy),
+        vec![
+            GradientStop::new(0.0, rgb(c_start, 255)),
+            GradientStop::new(1.0, rgb(c_end, 255)),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        paint.shader = grad;
+    } else {
+        paint.set_color(rgb(c_end, 255));
+    }
+    let stroke = Stroke {
+        width: 10.0,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
+    };
+    pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+
+    // Glowing specular tip dot at the active arc endpoint
+    let end_rad = (COOLING_ARC_START_DEG + sweep).to_radians();
+    let tx = cx + r * end_rad.cos();
+    let ty = cy + r * end_rad.sin();
+    if let Some(dot) = PathBuilder::from_circle(tx, ty, 2.8) {
+        let mut dp = Paint::default();
+        dp.set_color(rgb(c_tip, 255));
+        dp.anti_alias = true;
+        pm.fill_path(&dot, &dp, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// Build an exact circular arc path using cubic Bézier segments (max 60° per segment).
+fn arc_path(cx: f32, cy: f32, r: f32, start_deg: f32, sweep_deg: f32) -> Option<Path> {
+    if r <= 0.0 || sweep_deg.abs() < 0.01 {
+        return None;
+    }
+    let segs = ((sweep_deg.abs() / 60.0).ceil() as usize).max(1);
+    let step = sweep_deg.to_radians() / segs as f32;
+    let k = (4.0 / 3.0) * (step * 0.25).tan();
+    let mut a0 = start_deg.to_radians();
+
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx + r * a0.cos(), cy + r * a0.sin());
+    for _ in 0..segs {
+        let a1 = a0 + step;
+        let (c0, s0) = (a0.cos(), a0.sin());
+        let (c1, s1) = (a1.cos(), a1.sin());
+        let p1x = cx + r * (c0 - k * s0);
+        let p1y = cy + r * (s0 + k * c0);
+        let p2x = cx + r * (c1 + k * s1);
+        let p2y = cy + r * (s1 - k * c1);
+        let p3x = cx + r * c1;
+        let p3y = cy + r * s1;
+        pb.cubic_to(p1x, p1y, p2x, p2y, p3x, p3y);
+        a0 = a1;
+    }
+    pb.finish()
 }
 
 fn draw_bar(

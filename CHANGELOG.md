@@ -3,15 +3,17 @@
 All notable changes to Monolith are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-12
 
 ### Added
 - Standalone minimal udev rule (`60-monolith-rgb.rules`) for `IT5711` (`048d:5711`) and AMD PIIX4 port 0 SMBus so `openrgb` / `openrgb-udev-rules` are no longer required.
 - Tracked `10-drm-devices.conf` KWin GPU isolation drop-in in the repo.
 - Idempotent `./install.sh` and `./uninstall.sh` scripts (with `--no-build`, `--no-kwin`, `--no-udev`, and `--purge` flags).
 - **Cooling, Memory & Drive thermal telemetry**:
-  - Dedicated **COOLING** card displaying AIO pump (`it8696/fan5`), CPU rad (`fan1`), case fan average (`fan3`/`fan4`/`fan6`), and VRM fan (`fan2`) RPMs plus VRM MOS temperature (`temp5`), with low-RPM warning color on pump failure.
+  - Dedicated **COOLING** card with four 240° animated radial arc gauges (`PUMP`, `RAD`, `CASE`, `VRM`) plus VRM MOS temperature (`temp5`), readable at a distance via effort-graded teal → amber → coral arcs, outer glow halos, live tip dots, scale ticks, center duty `%`, and secondary RPM readouts.
+  - Hardware PWM duty-cycle polling (`pwm1`–`pwm6` paired automatically with each configured `fan*` hwmon channel, with automatic max-RPM fallback when PWM sysfs is unavailable) and full-ring coral fault alerting on AIO pump failure (`< 400 RPM`).
   - Auto-discovered DDR5 DIMM temperatures (`spd5118`) in the **MEM** card header, NVMe Composite drive temperatures (`nvme0`/`nvme1`) in the **DISK** card header, `k10temp` CCD0/CCD1 die temperatures in the **CPU** card, and NVML GPU fan % in the **GPU** card.
+- **New `monolith` RGB profile**: Matches the display's obsidian & emerald-teal theme (`#1e8c7a` ↔ `#2ed4b0`) at idle with orbital drift and subtle circadian brightness, shifting per-zone (DRAM+VRM = CPU, bottom fans = GPU, rad/rear = blend) through display amber (`#f2b242`) and coral (`#f05c56`) under thermal/utilization load.
 - **Smoother, higher-frequency sparklines**:
   - Increased history sampling 4× from 1 Hz to **4 Hz** (`history_push_ms = 250`, `history_size = 240` for a 60 s window).
   - Replaced polygonal sparklines with overshoot-free monotone cubic Hermite (Fritsch–Carlson) curves, seamless de Casteljau sub-pixel oscilloscope scrolling (`graph_fps = 8`, ~0.9 px/frame), eased autoscale ceilings, and flat-series skip optimization.
@@ -22,6 +24,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   - Switched telemetry smoothing to a time-normalized EMA (`tau ≈ 2.5 s`) invariant to `update_hz`, and bumped defaults to `update_hz = 12.0` and `dram_min_interval_s = 0.25`.
   - Kept onboard IT5711 single LEDs steady and added a 4-LSB deadband (except pure-black edges) in `It5711::write_single` to avoid unnecessary `0xCC 0x28` `ApplyEffect` packets that briefly glitch ARGB strips.
   - Added 3× retry with 30 ms settle delay when verifying ENE DDR5 DRAM signatures over SMBus during startup/resume contention.
+- **Recalibrated GPU & DRAM telemetry response**:
+  - Tuned `[rgb]` GPU thermal range to `42–66 °C` (`ambient_gpu_start_c = 54 °C`) to match real RTX 3060 under-fan thermals, and blended 25% utilization into `telemetry` color stops so burst loads react immediately while residual heat stays visible.
+  - Replaced warm-white DRAM tip blending in `telemetry` mode with a saturated depth gradient so hot DRAM LEDs reach deep crimson alongside the CPU block.
+  - Gently lowered on-screen GPU thermal tinting to `64 °C` warn / `76 °C` hot while keeping CPU, VRM, DDR5, and NVMe at real safety thresholds.
 
 ## [0.2.0] - 2026-12-12
 

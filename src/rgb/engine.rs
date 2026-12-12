@@ -13,11 +13,20 @@ use crate::config::RgbConfig;
 use crate::rgb::hw::Rgb;
 use std::f32::consts::TAU;
 
-pub const PROFILE_ORDER: [&str; 6] = ["ambient", "telemetry", "comfy", "focus", "night", "off"];
+pub const PROFILE_ORDER: [&str; 7] = [
+    "ambient",
+    "monolith",
+    "telemetry",
+    "comfy",
+    "focus",
+    "night",
+    "off",
+];
 
 pub fn profile_description(name: &str) -> &'static str {
     match name {
         "ambient" => "Circadian warm ambient + gentle breath + subtle thermal shift under load",
+        "monolith" => "Obsidian & emerald-teal theme matching the display (teal -> amber -> coral under load)",
         "telemetry" => "Functional thermal/load display (DRAM+VRM=CPU, bottom=GPU, rad/rear=blend)",
         "comfy" => "Cozy warm amber-to-terracotta gradient with ultra-gentle breathing",
         "focus" => "Clean low-glare studio warm-white to soft slate gradient (static)",
@@ -299,12 +308,114 @@ pub fn render_frame(
         };
     }
 
+    if profile == "monolith" {
+        // Matches Monolith's display palette: obsidian sea-teal -> #2ed4b0 emerald-teal -> #f2b242 amber -> #f05c56 coral
+        let (circ_brt, _, _, _, phase) = circadian_sample(hour);
+        let cpu_t =
+            ((cpu_c - cfg.cpu_cool_c) / (cfg.cpu_hot_c - cfg.cpu_cool_c).max(1.0)).clamp(0.0, 1.0);
+        let gpu_t =
+            ((gpu_c - cfg.gpu_cool_c) / (cfg.gpu_hot_c - cfg.gpu_cool_c).max(1.0)).clamp(0.0, 1.0);
+        let cpu_idx = (cpu_t * 0.75 + cpu_load.clamp(0.0, 1.0) * 0.25).clamp(0.0, 1.0);
+        let gpu_idx = (gpu_t * 0.75 + gpu_load.clamp(0.0, 1.0) * 0.25).clamp(0.0, 1.0);
+        let blend_idx = (cpu_idx * 0.55 + gpu_idx * 0.45).clamp(0.0, 1.0);
+        let peak_idx = cpu_idx.max(gpu_idx);
+
+        const PRIM_STOPS: [(f32, F3); 4] = [
+            (0.00, F3(0.180, 0.831, 0.690)), // #2ed4b0 C_ACCENT emerald-teal
+            (0.45, F3(0.320, 0.910, 0.780)), // bright mint-teal
+            (0.72, F3(0.949, 0.698, 0.259)), // #f2b242 C_AMBER
+            (1.00, F3(0.941, 0.361, 0.337)), // #f05c56 C_CORAL
+        ];
+        const SEC_STOPS: [(f32, F3); 4] = [
+            (0.00, F3(0.095, 0.490, 0.435)), // deep obsidian sea-teal
+            (0.45, F3(0.150, 0.680, 0.585)), // rich mid-teal
+            (0.72, F3(0.760, 0.440, 0.140)), // deep amber
+            (1.00, F3(0.780, 0.180, 0.160)), // deep crimson-coral
+        ];
+
+        let cpu_p = sample_gradient(&PRIM_STOPS, cpu_idx);
+        let cpu_s = sample_gradient(&SEC_STOPS, cpu_idx);
+        let gpu_p = sample_gradient(&PRIM_STOPS, gpu_idx);
+        let gpu_s = sample_gradient(&SEC_STOPS, gpu_idx);
+        let fan_p = sample_gradient(&PRIM_STOPS, blend_idx);
+        let fan_s = sample_gradient(&SEC_STOPS, blend_idx);
+
+        let load = cpu_load.max(gpu_load);
+        let amp = lerp(0.05, 0.12, load);
+        let brt = (circ_brt.max(0.28) * user_brightness * lerp(1.0, 1.15, peak_idx)).min(1.0);
+
+        let drams = dram_counts
+            .iter()
+            .enumerate()
+            .map(|(di, &n)| {
+                let sp = di as f32 * 0.45;
+                (0..n)
+                    .map(|i| {
+                        let u = i as f32 / (n.saturating_sub(1).max(1)) as f32;
+                        let c = cpu_s.lerp(cpu_p, u);
+                        let breath = 1.0 + amp * (phases.breath + u * 1.2 + sp).sin();
+                        encode_led(c, brt * breath, gamma, bexp)
+                    })
+                    .collect()
+            })
+            .collect();
+
+        // Bottom intake fans (2× 12-LED in series under GPU) -> GPU zone
+        let dled1 = (0..d1)
+            .map(|i| {
+                let fan_idx = (i / 12) as f32;
+                let ang = TAU * ((i % 12) as f32 / 12.0) + fan_idx * 0.8;
+                let mix = 0.5 + 0.5 * (ang + phases.drift).sin();
+                let c = gpu_p.lerp(gpu_s, mix);
+                let breath = 1.0 + amp * (phases.breath + fan_idx * 0.7).sin();
+                encode_led(c, brt * breath, gamma, bexp)
+            })
+            .collect();
+
+        let dled2 = vec![[0, 0, 0]; d2];
+
+        // D_LED3: [0..12] CPU waterblock/VRM -> CPU zone, [12..24] top rad + rear -> blend
+        let dled3 = (0..d3)
+            .map(|i| {
+                let is_vrm = i < 12;
+                let (p, s) = if is_vrm { (cpu_p, cpu_s) } else { (fan_p, fan_s) };
+                let ang = TAU * ((i % 12) as f32 / 12.0) + if is_vrm { 0.0 } else { 1.4 };
+                let mix = 0.5 + 0.5 * (ang + phases.drift).sin();
+                let c = p.lerp(s, mix);
+                let breath = 1.0 + amp * (phases.breath + if is_vrm { 0.3 } else { 1.2 }).sin();
+                encode_led(c, brt * breath, gamma, bexp)
+            })
+            .collect();
+
+        let blend_led = encode_led(fan_p, brt, gamma, bexp);
+        let gpu_led = encode_led(gpu_p, brt, gamma, bexp);
+
+        return FrameOut {
+            drams,
+            dled1,
+            dled2,
+            dled3,
+            accent: blend_led,
+            logo: gpu_led,
+            rgb12v: blend_led,
+            phase: format!("monolith/{phase}"),
+            effective_brightness: brt,
+            swatch_a_label: "cpu",
+            swatch_a: Some(encode_led(cpu_p, brt, gamma, bexp)),
+            swatch_b_label: "gpu",
+            swatch_b: Some(gpu_led),
+        };
+    }
+
     if profile == "telemetry" {
         let (circ_brt, _, _, _, phase) = circadian_sample(hour);
         let brt = ((circ_brt * 1.05).max(0.18) * user_brightness).min(1.0);
 
-        let cpu_t = (cpu_c - cfg.cpu_cool_c) / (cfg.cpu_hot_c - cfg.cpu_cool_c).max(1.0);
-        let gpu_t = (gpu_c - cfg.gpu_cool_c) / (cfg.gpu_hot_c - cfg.gpu_cool_c).max(1.0);
+        let cpu_t = ((cpu_c - cfg.cpu_cool_c) / (cfg.cpu_hot_c - cfg.cpu_cool_c).max(1.0)).clamp(0.0, 1.0);
+        let gpu_t = ((gpu_c - cfg.gpu_cool_c) / (cfg.gpu_hot_c - cfg.gpu_cool_c).max(1.0)).clamp(0.0, 1.0);
+        // Blend 75% thermal + 25% utilization so burst loads shift immediately while residual heat stays visible
+        let cpu_idx = (cpu_t * 0.75 + cpu_load.clamp(0.0, 1.0) * 0.25).clamp(0.0, 1.0);
+        let gpu_idx = (gpu_t * 0.75 + gpu_load.clamp(0.0, 1.0) * 0.25).clamp(0.0, 1.0);
 
         const CPU_STOPS: [(f32, F3); 4] = [
             (0.00, F3(0.30, 0.78, 0.80)), // soft teal
@@ -318,8 +429,8 @@ pub fn render_frame(
             (0.75, F3(0.98, 0.48, 0.22)), // coral-amber
             (1.00, F3(1.00, 0.14, 0.16)), // crimson-rose
         ];
-        let cpu_col = sample_gradient(&CPU_STOPS, cpu_t);
-        let gpu_col = sample_gradient(&GPU_STOPS, gpu_t);
+        let cpu_col = sample_gradient(&CPU_STOPS, cpu_idx);
+        let gpu_col = sample_gradient(&GPU_STOPS, gpu_idx);
 
         let cpu_amp = lerp(0.04, 0.16, cpu_load);
         let gpu_amp = lerp(0.04, 0.16, gpu_load);
@@ -330,7 +441,9 @@ pub fn render_frame(
                 (0..n)
                     .map(|i| {
                         let u = i as f32 / (n.saturating_sub(1).max(1)) as f32;
-                        let c = cpu_col.lerp(F3(1.0, 0.85, 0.65), 0.12 * u * cpu_load);
+                        // Subtle saturated depth along the DIMM without warm-white washout at high load
+                        let deep = F3(cpu_col.0, cpu_col.1 * 0.75, cpu_col.2 * 0.75);
+                        let c = cpu_col.lerp(deep, 0.18 * (1.0 - u));
                         let breath = 1.0 + cpu_amp * (phases.cpu + u * 1.4).sin();
                         encode_led(c, brt * breath, gamma, bexp)
                     })

@@ -15,9 +15,13 @@ pub struct SensorSnapshot {
     pub cpu_freq_ghz: f32,
     pub cpu_power_w: Option<f32>,
     pub cpu_fan_rpm: Option<u32>,
+    pub cpu_fan_pct: Option<f32>,
     pub pump_rpm: Option<u32>,
+    pub pump_pct: Option<f32>,
     pub vrm_fan_rpm: Option<u32>,
+    pub vrm_fan_pct: Option<f32>,
     pub case_fan_rpm: Option<u32>,
+    pub case_fan_pct: Option<f32>,
     pub vrm_temp: Option<f32>,
     pub cpu_cores: [f32; 32],
 
@@ -62,9 +66,13 @@ impl SensorSnapshot {
             cpu_freq_ghz: 0.0,
             cpu_power_w: None,
             cpu_fan_rpm: None,
+            cpu_fan_pct: None,
             pump_rpm: None,
+            pump_pct: None,
             vrm_fan_rpm: None,
+            vrm_fan_pct: None,
             case_fan_rpm: None,
+            case_fan_pct: None,
             vrm_temp: None,
             cpu_cores: [0.0; 32],
             gpu_pct: 0.0,
@@ -246,6 +254,38 @@ struct CpuTicks {
     total: u64,
 }
 
+struct FanChannel {
+    rpm_path: PathBuf,
+    pwm_path: Option<PathBuf>,
+    fallback_max_rpm: f32,
+}
+
+impl FanChannel {
+    fn new(rpm_path: PathBuf, fallback_max_rpm: f32) -> Self {
+        let pwm_path = find_pwm_for_fan(&rpm_path);
+        Self {
+            rpm_path,
+            pwm_path,
+            fallback_max_rpm,
+        }
+    }
+
+    fn read(&self) -> (Option<u32>, Option<f32>) {
+        let rpm = read_u64(&self.rpm_path).map(|v| v as u32);
+        let pct = match rpm {
+            Some(0) => Some(0.0),
+            _ => {
+                if let Some(pwm_raw) = self.pwm_path.as_deref().and_then(read_u64) {
+                    Some((pwm_raw.min(255) as f32 / 255.0) * 100.0)
+                } else {
+                    rpm.map(|r| (r as f32 / self.fallback_max_rpm * 100.0).clamp(0.0, 100.0))
+                }
+            }
+        };
+        (rpm, pct)
+    }
+}
+
 pub struct SensorPoller {
     cfg: SensorsConfig,
     nvml: Option<Nvml>,
@@ -253,10 +293,10 @@ pub struct SensorPoller {
     cpu_temp_path: Option<PathBuf>,
     cpu_ccd_paths: [Option<PathBuf>; 2],
     cpu_power_path: Option<PathBuf>,
-    cpu_fan_path: Option<PathBuf>,
-    pump_fan_path: Option<PathBuf>,
-    vrm_fan_path: Option<PathBuf>,
-    case_fan_paths: Vec<PathBuf>,
+    cpu_fan: Option<FanChannel>,
+    pump_fan: Option<FanChannel>,
+    vrm_fan: Option<FanChannel>,
+    case_fans: Vec<FanChannel>,
     vrm_temp_path: Option<PathBuf>,
     mem_temp_paths: Vec<PathBuf>,
     drive_temp_paths: Vec<PathBuf>,
@@ -300,13 +340,14 @@ impl SensorPoller {
             find_hwmon_file(&["k10temp"], "temp4_input"),
         ];
         let cpu_power_path = find_hwmon_file(&["amdgpu"], "power1_input");
-        let cpu_fan_path = find_hwmon_channel(&cfg.cpu_fan, "fan");
-        let pump_fan_path = find_hwmon_channel(&cfg.pump_fan, "fan");
-        let vrm_fan_path = find_hwmon_channel(&cfg.vrm_fan, "fan");
-        let case_fan_paths: Vec<PathBuf> = cfg
+        let cpu_fan = find_hwmon_channel(&cfg.cpu_fan, "fan").map(|p| FanChannel::new(p, 2000.0));
+        let pump_fan = find_hwmon_channel(&cfg.pump_fan, "fan").map(|p| FanChannel::new(p, 3000.0));
+        let vrm_fan = find_hwmon_channel(&cfg.vrm_fan, "fan").map(|p| FanChannel::new(p, 3000.0));
+        let case_fans: Vec<FanChannel> = cfg
             .case_fans
             .iter()
             .filter_map(|s| find_hwmon_channel(s, "fan"))
+            .map(|p| FanChannel::new(p, 1800.0))
             .collect();
         let vrm_temp_path = find_hwmon_channel(&cfg.vrm_temp, "temp");
         let mem_temp_paths = find_all_hwmon_files("spd5118", "temp1_input");
@@ -319,10 +360,10 @@ impl SensorPoller {
             cpu_temp_path,
             cpu_ccd_paths,
             cpu_power_path,
-            cpu_fan_path,
-            pump_fan_path,
-            vrm_fan_path,
-            case_fan_paths,
+            cpu_fan,
+            pump_fan,
+            vrm_fan,
+            case_fans,
             vrm_temp_path,
             mem_temp_paths,
             drive_temp_paths,
@@ -493,30 +534,48 @@ impl SensorPoller {
                 }
             });
         }
-        if let Some(ref p) = self.cpu_fan_path {
-            snap.cpu_fan_rpm = read_u64(p).map(|v| v as u32);
+        if let Some(ref ch) = self.cpu_fan {
+            let (rpm, pct) = ch.read();
+            snap.cpu_fan_rpm = rpm;
+            snap.cpu_fan_pct = pct;
         }
-        if let Some(ref p) = self.pump_fan_path {
-            snap.pump_rpm = read_u64(p).map(|v| v as u32);
+        if let Some(ref ch) = self.pump_fan {
+            let (rpm, pct) = ch.read();
+            snap.pump_rpm = rpm;
+            snap.pump_pct = pct;
         }
-        if let Some(ref p) = self.vrm_fan_path {
-            snap.vrm_fan_rpm = read_u64(p).map(|v| v as u32);
+        if let Some(ref ch) = self.vrm_fan {
+            let (rpm, pct) = ch.read();
+            snap.vrm_fan_rpm = rpm;
+            snap.vrm_fan_pct = pct;
         }
-        if !self.case_fan_paths.is_empty() {
-            let mut sum = 0u64;
-            let mut count = 0u64;
-            for p in &self.case_fan_paths {
-                if let Some(v) = read_u64(p) {
+        if !self.case_fans.is_empty() {
+            let mut rpm_sum = 0u64;
+            let mut rpm_count = 0u64;
+            let mut pct_sum = 0.0f32;
+            let mut pct_count = 0u32;
+            for ch in &self.case_fans {
+                let (rpm, pct) = ch.read();
+                if let Some(v) = rpm {
                     if v > 0 {
-                        sum += v;
-                        count += 1;
+                        rpm_sum += v as u64;
+                        rpm_count += 1;
+                        if let Some(p) = pct {
+                            pct_sum += p;
+                            pct_count += 1;
+                        }
                     }
                 }
             }
-            snap.case_fan_rpm = if count > 0 {
-                Some((sum / count) as u32)
+            snap.case_fan_rpm = if rpm_count > 0 {
+                Some((rpm_sum / rpm_count) as u32)
             } else {
                 Some(0)
+            };
+            snap.case_fan_pct = if pct_count > 0 {
+                Some(pct_sum / pct_count as f32)
+            } else {
+                Some(0.0)
             };
         }
         if let Some(ref p) = self.vrm_temp_path {
@@ -774,6 +833,17 @@ fn find_nvme_temp_paths() -> Vec<PathBuf> {
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
     found.into_iter().map(|(_, p)| p).collect()
+}
+
+fn find_pwm_for_fan(fan_input: &Path) -> Option<PathBuf> {
+    let fname = fan_input.file_name()?.to_str()?;
+    let idx = fname.strip_prefix("fan")?.strip_suffix("_input")?;
+    let pwm = fan_input.parent()?.join(format!("pwm{idx}"));
+    if pwm.exists() {
+        Some(pwm)
+    } else {
+        None
+    }
 }
 
 fn find_hwmon_channel(spec: &str, prefix: &str) -> Option<PathBuf> {

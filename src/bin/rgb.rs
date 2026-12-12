@@ -63,7 +63,7 @@ fn print_help() {
          Usage:\n  \
            rgb                                         Show live status & sensors\n  \
            rgb list                                    List profiles\n  \
-           rgb ambient | telemetry | comfy | focus | night | off\n  \
+           rgb ambient | monolith | telemetry | comfy | focus | night | off\n  \
            rgb next [--notify]                         Cycle profiles (good for a KDE shortcut)\n  \
            rgb toggle [--notify]                       Toggle off / last active profile\n  \
            rgb brightness <10-150|+N|-N>               Set or adjust brightness percent\n  \

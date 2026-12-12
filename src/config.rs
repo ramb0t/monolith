@@ -92,10 +92,10 @@ impl Default for RgbConfig {
             ema_alpha: 0.18,
             cpu_cool_c: 52.0,
             cpu_hot_c: 88.0,
-            gpu_cool_c: 44.0,
-            gpu_hot_c: 78.0,
+            gpu_cool_c: 42.0,
+            gpu_hot_c: 66.0,
             ambient_cpu_start_c: 72.0,
-            ambient_gpu_start_c: 60.0,
+            ambient_gpu_start_c: 54.0,
         }
     }
 }

@@ -4,7 +4,7 @@ Low-overhead native Rust **DRM/KMS hardware telemetry display** and **chassis RG
 
 Designed to drive an internal 8.8" `480×1920@60Hz` HDMI case display on an otherwise idle AMD iGPU (`HDMI-A-3`) **completely isolated from KDE Plasma / KWin** — so no windows, popups, games, or mouse cursors ever reach the case screen — while simultaneously driving motherboard ARGB and DDR5 DRAM lighting over native `hidraw` and `i2c-dev` with no browser, no Python runtime, and no OpenRGB daemon.
 
-See [CHANGELOG.md](CHANGELOG.md) for release history (current: **v0.2.0**).
+See [CHANGELOG.md](CHANGELOG.md) for release history (current: **v0.3.0**).
 
 ---
 
@@ -15,7 +15,7 @@ See [CHANGELOG.md](CHANGELOG.md) for release history (current: **v0.2.0**).
   - Pre-rendered obsidian/teal card layout (`tiny-skia` + embedded JetBrains Mono via cached `fontdue` glyphs).
   - Per-band dirty rendering + double-buffered persistently-`mmap`ed `XRGB8888` dumb buffers with strictly forward write-combining row blits and tear-free vsynced page flips.
   - Adaptive framerate: smooth **30 FPS** when idle, boosts to **60 FPS** under CPU/GPU load, sleeps completely when settled.
-  - Displays live clock, CPU % / temp / clock / CCD0+CCD1 temps / PPT watts / 4×8 core heatmap / sparkline, GPU % / temp / watts / VRAM / fan % / sparkline, dedicated **COOLING** card (AIO pump, rad, case avg, VRM fan RPM + VRM temp), Memory GiB + % + DDR5 DIMM temps, Ethernet ↓/↑ sparklines, and Root disk usage + NVMe drive temps + physical-disk-only Read/Write MB/s (excludes `dm-*` / `zram*` double-counting).
+  - Displays live clock, CPU % / temp / clock / CCD0+CCD1 temps / PPT watts / 4×8 core heatmap / sparkline, GPU % / temp / watts / VRAM / fan % / sparkline, dedicated **COOLING** card (animated 240° PWM duty radial arc gauges + RPM for AIO pump, rad, case avg, and VRM fan + VRM temp), Memory GiB + % + DDR5 DIMM temps, Ethernet ↓/↑ sparklines, and Root disk usage + NVMe drive temps + physical-disk-only Read/Write MB/s (excludes `dm-*` / `zram*` double-counting).
   - Smooth monotone cubic (Fritsch–Carlson) sparklines sampled at **4 Hz** (60 s rolling window) with seamless sub-pixel oscilloscope scrolling (`graph_fps = 8`, ~0.9 px/frame) and eased autoscale ceilings.
 - **Integrated chassis RGB (`[rgb]`, optional)**:
   - Runs on a decoupled background thread (`monolith-rgb`) with `Condvar` wakeup and `poll(2)`-driven Unix socket IPC — never blocks display vsync and does zero work on static profiles.
@@ -110,13 +110,13 @@ systemctl --user restart monolith
 
 ## RGB CLI (`rgb`)
 
-Profiles: `ambient` *(default — circadian warm palette + subtle thermal shift)*, `telemetry` *(DRAM+VRM = CPU, bottom fans = GPU, rad/rear = blend)*, `comfy`, `focus`, `night`, `off`.
+Profiles: `ambient` *(default — circadian warm palette + subtle thermal shift)*, `monolith` *(obsidian & emerald-teal matching the display, shifting teal → amber → coral under load)*, `telemetry` *(DRAM+VRM = CPU, bottom fans = GPU, rad/rear = blend)*, `comfy`, `focus`, `night`, `off`.
 State persists in `~/.local/state/monolith/rgb.toml`.
 
 ```bash
 rgb                                       # live status, temps, swatches, devices
 rgb list                                  # list all profiles
-rgb ambient | telemetry | comfy | focus | night | off
+rgb ambient | monolith | telemetry | comfy | focus | night | off
 rgb next --notify                         # cycle profiles (bind to a KDE shortcut)
 rgb toggle --notify                       # toggle off / last active profile
 rgb dim | bright                          # step brightness -/+15%
