@@ -3,6 +3,13 @@
 All notable changes to Monolith are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Standalone minimal udev rule (`60-monolith-rgb.rules`) for `IT5711` (`048d:5711`) and AMD PIIX4 port 0 SMBus so `openrgb` / `openrgb-udev-rules` are no longer required.
+- Tracked `10-drm-devices.conf` KWin GPU isolation drop-in in the repo.
+- Idempotent `./install.sh` and `./uninstall.sh` scripts (with `--no-build`, `--no-kwin`, `--no-udev`, and `--purge` flags).
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

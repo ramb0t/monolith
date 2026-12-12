@@ -1,0 +1,8 @@
+# Unprivileged uaccess ACLs for Monolith's direct chassis RGB drivers on lumen.
+# Install: sudo install -m 0644 60-monolith-rgb.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger -s i2c-dev -s hidraw
+
+# 2× ENE DDR5 DRAM sticks on AMD SMBus PIIX4 port 0
+SUBSYSTEM=="i2c-dev", ATTR{name}=="SMBus PIIX4 adapter port 0 at 0b00", TAG+="uaccess"
+
+# Gigabyte B850M AORUS PRO WIFI7 (ITE IT5711 RGB controller)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="048d", ATTRS{idProduct}=="5711", TAG+="uaccess"

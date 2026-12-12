@@ -45,46 +45,32 @@ See [CHANGELOG.md](CHANGELOG.md) for release history (current: **v0.2.0**).
 
 ## Build & Install
 
-### 1. Build binaries
 No C `-devel` headers are required — DRM ioctls are pure Rust, and `libnvidia-ml.so.1` / `libdbus-1.so.3` are loaded dynamically at runtime.
 
+### Quick install / update
 ```bash
-cargo build --release --bin monolith --bin rgb
-ln -sf ~/Dev/Personal/monolith/target/release/rgb ~/.local/bin/rgb
+./install.sh            # builds release binaries, installs service, rgb symlink, KWin drop-in & udev rules
 ```
 
-Verify version, benchmark, or render an offline PNG preview without touching the live service:
+Options: `./install.sh --no-build`, `--no-kwin`, `--no-udev` (skips `sudo`).
+If this is your first install (or `10-drm-devices.conf` changed), **log out and back in** (or reboot) so KWin releases `card0` and `monolith.service` starts automatically on `HDMI-A-3`.
 
+> **RGB permissions:** [`60-monolith-rgb.rules`](60-monolith-rgb.rules) grants minimal unprivileged `uaccess` ACLs on `/dev/hidraw*` (`048d:5711`) and the PIIX4 port 0 `/dev/i2c-*` bus — no OpenRGB packages required (`i2c-dev` is already loaded by `i2c-tools`/`ddcutil`).
+
+### Offline preview & benchmark (leaves live service untouched)
 ```bash
 ./target/release/monolith --version
 ./target/release/monolith --preview /tmp/monolith-preview.png
 ./target/release/monolith --bench 120
 ```
 
-### 2. Isolate the AMD iGPU from KDE Plasma (KWin)
-Create `~/.config/systemd/user/plasma-kwin_wayland.service.d/10-drm-devices.conf`:
-
-```ini
-# KWIN_DRM_DEVICES splits on ':', so symlink the stable by-path PCI device to a
-# colon-free runtime path before launching kwin_wayland.
-[Service]
-ExecStartPre=/usr/bin/ln -sfn /dev/dri/by-path/pci-0000:01:00.0-card %t/kwin-drm-nvidia
-Environment=KWIN_DRM_DEVICES=%t/kwin-drm-nvidia
-```
-
-*(Adjust `pci-0000:01:00.0-card` if your discrete GPU sits at a different PCI address; check `ls -la /dev/dri/by-path/`.)*
-
-### 3. Install & enable the systemd user service
-
+### Uninstall
 ```bash
-cp monolith.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable monolith.service
+./uninstall.sh          # removes service, rgb symlink, KWin drop-in & udev rule
+./uninstall.sh --purge  # also removes ~/.local/state/monolith/rgb.toml
 ```
 
-Log out and back in (or reboot) so KWin releases `card0` and `monolith.service` starts automatically.
-
-> **RGB permissions:** Unprivileged access to `/dev/hidraw*` and `/dev/i2c-*` uses the `uaccess` ACLs provided by `openrgb-udev-rules` (standard Fedora package).
+*(Adjust [`10-drm-devices.conf`](10-drm-devices.conf) if your discrete GPU sits at a different PCI address; check `ls -la /dev/dri/by-path/`.)*
 
 ---
 
