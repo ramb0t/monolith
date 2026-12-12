@@ -5,8 +5,8 @@
 drm_device = "/dev/dri/by-path/pci-0000:11:00.0-card"
 # Connector name (or "" to auto-pick the first connected output on drm_device)
 connector = "HDMI-A-3"
-# Degrees clockwise: 0, 90, 180, or 270 (180 matches KScreen Rotation: 4 inverted portrait)
-rotation = 180
+# Degrees clockwise: 0, 90, 180, or 270
+rotation = 0
 # Software brightness 0..100
 brightness = 90
 # Adaptive animation FPS: smooth 30 FPS when idle, full 60 FPS when CPU/GPU is active
@@ -42,8 +42,8 @@ dram_addresses = [0x71, 0x73]
 dled1 = 24
 dled2 = 0
 dled3 = 24
-update_hz = 4.0
-dram_min_interval_s = 0.65
+update_hz = 12.0
+dram_min_interval_s = 0.25
 gamma = 2.0
 brightness_exp = 1.35
 ema_alpha = 0.18
