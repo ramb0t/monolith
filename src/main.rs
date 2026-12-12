@@ -1,6 +1,7 @@
 mod config;
 mod drm_out;
 mod render;
+mod rgb;
 mod screen_lock;
 mod sensors;
 
@@ -8,10 +9,11 @@ use chrono::Timelike;
 use config::Config;
 use drm_out::DrmDisplay;
 use render::{AnimState, DirtyFlags, Renderer};
+use rgb::RgbTelemetry;
 use sensors::{SensorPoller, SensorSnapshot};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
@@ -54,11 +56,19 @@ fn main() {
                         .unwrap_or(60),
                 );
             }
+            "--version" | "-V" => {
+                println!("monolith {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
             "--help" | "-h" => {
-                println!("monolith — low-overhead DRM/KMS hardware telemetry display");
+                println!(
+                    "monolith {} — low-overhead DRM/KMS hardware telemetry & RGB daemon",
+                    env!("CARGO_PKG_VERSION")
+                );
                 println!("  -c, --config PATH     path to config.toml (default: ./config.toml)");
                 println!("      --preview PATH    render live sensor preview to PNG and exit");
                 println!("      --bench N         benchmark N rendered frames and exit");
+                println!("  -V, --version         print version and exit");
                 return;
             }
             other => {
@@ -146,9 +156,26 @@ fn main() {
     }
 
     let screen_locked = Arc::new(AtomicBool::new(false));
-    if cfg.display.blank_on_lock {
+    let suspended = Arc::new(AtomicBool::new(false));
+    if cfg.display.blank_on_lock || (cfg.rgb.enabled && cfg.rgb.blank_on_lock) {
         screen_lock::spawn_lock_watcher(Arc::clone(&screen_locked), &RUNNING);
     }
+    screen_lock::spawn_sleep_watcher(Arc::clone(&suspended), &RUNNING);
+
+    let rgb_telemetry = Arc::new(Mutex::new(RgbTelemetry {
+        cpu_temp_c: snap.cpu_temp.unwrap_or(50.0),
+        gpu_temp_c: snap.gpu_temp.unwrap_or(44.0),
+        cpu_pct: snap.cpu_pct,
+        gpu_pct: snap.gpu_pct,
+        valid: true,
+    }));
+    let rgb_handle = rgb::spawn_rgb_worker(
+        cfg.rgb.clone(),
+        Arc::clone(&rgb_telemetry),
+        Arc::clone(&screen_locked),
+        Arc::clone(&suspended),
+        &RUNNING,
+    );
 
     let mut is_blanked = false;
     let mut last_poll = Instant::now();
@@ -156,22 +183,47 @@ fn main() {
     let mut last_sec = chrono::Local::now().second();
 
     while RUNNING.load(Ordering::Relaxed) {
-        if screen_locked.load(Ordering::Relaxed) {
+        let should_blank = suspended.load(Ordering::Relaxed)
+            || (cfg.display.blank_on_lock && screen_locked.load(Ordering::Relaxed));
+        if should_blank {
             if !is_blanked {
-                eprintln!("monolith: screen locked, DPMS off & pausing");
+                eprintln!("monolith: screen locked/suspended, DPMS off & pausing");
                 display.blank_and_off();
                 is_blanked = true;
             }
             std::thread::sleep(Duration::from_millis(250));
             continue;
         } else if is_blanked {
-            eprintln!("monolith: screen unlocked, waking display");
-            if let Err(e) = display.wake_up() {
+            eprintln!("monolith: screen unlocked/resumed, waking display");
+            // Retry briefly in case HDMI link training is still settling after suspend
+            let mut wake_err = None;
+            for attempt in 0..4 {
+                match display.wake_up() {
+                    Ok(()) => {
+                        wake_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        wake_err = Some(e);
+                        if attempt < 3 && RUNNING.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                    }
+                }
+            }
+            if let Some(e) = wake_err {
                 eprintln!("monolith: {e}");
                 std::process::exit(1);
             }
             is_blanked = false;
             poller.poll(&mut snap);
+            if let Ok(mut t) = rgb_telemetry.lock() {
+                t.cpu_temp_c = snap.cpu_temp.unwrap_or(t.cpu_temp_c);
+                t.gpu_temp_c = snap.gpu_temp.unwrap_or(t.gpu_temp_c);
+                t.cpu_pct = snap.cpu_pct;
+                t.gpu_pct = snap.gpu_pct;
+                t.valid = true;
+            }
             anim.step(&snap, 1.0);
             renderer.render(&anim, &snap);
             let (pm, dirty) = renderer.pixmap_and_dirty_mut();
@@ -190,6 +242,13 @@ fn main() {
 
         if now.duration_since(last_poll) >= poll_interval {
             flags.poll = poller.poll(&mut snap);
+            if let Ok(mut t) = rgb_telemetry.lock() {
+                t.cpu_temp_c = snap.cpu_temp.unwrap_or(t.cpu_temp_c);
+                t.gpu_temp_c = snap.gpu_temp.unwrap_or(t.gpu_temp_c);
+                t.cpu_pct = snap.cpu_pct;
+                t.gpu_pct = snap.gpu_pct;
+                t.valid = true;
+            }
             last_poll = now;
         }
 
@@ -235,6 +294,9 @@ fn main() {
 
     eprintln!("monolith: shutting down, blanking display");
     display.blank_and_off();
+    if let Some(h) = rgb_handle {
+        let _ = h.join();
+    }
 }
 
 fn read_self_rss_mb() -> Option<f64> {

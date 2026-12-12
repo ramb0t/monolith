@@ -6,6 +6,31 @@ use std::path::Path;
 pub struct Config {
     pub display: DisplayConfig,
     pub sensors: SensorsConfig,
+    pub rgb: RgbConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RgbConfig {
+    pub enabled: bool,
+    pub default_profile: String,
+    pub blank_on_lock: bool,
+    pub smbus_adapter: String,
+    pub dram_addresses: Vec<u16>,
+    pub dled1: usize,
+    pub dled2: usize,
+    pub dled3: usize,
+    pub update_hz: f32,
+    pub dram_min_interval_s: f32,
+    pub gamma: f32,
+    pub brightness_exp: f32,
+    pub ema_alpha: f32,
+    pub cpu_cool_c: f32,
+    pub cpu_hot_c: f32,
+    pub gpu_cool_c: f32,
+    pub gpu_hot_c: f32,
+    pub ambient_cpu_start_c: f32,
+    pub ambient_gpu_start_c: f32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -38,6 +63,33 @@ impl Default for Config {
         Self {
             display: DisplayConfig::default(),
             sensors: SensorsConfig::default(),
+            rgb: RgbConfig::default(),
+        }
+    }
+}
+
+impl Default for RgbConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            default_profile: "ambient".into(),
+            blank_on_lock: true,
+            smbus_adapter: "SMBus PIIX4 adapter port 0 at 0b00".into(),
+            dram_addresses: vec![0x71, 0x73],
+            dled1: 24,
+            dled2: 0,
+            dled3: 24,
+            update_hz: 4.0,
+            dram_min_interval_s: 0.65,
+            gamma: 2.0,
+            brightness_exp: 1.35,
+            ema_alpha: 0.18,
+            cpu_cool_c: 52.0,
+            cpu_hot_c: 88.0,
+            gpu_cool_c: 44.0,
+            gpu_hot_c: 78.0,
+            ambient_cpu_start_c: 72.0,
+            ambient_gpu_start_c: 60.0,
         }
     }
 }
@@ -82,6 +134,12 @@ impl Config {
                     c.display.active_threshold = c.display.active_threshold.clamp(0.0, 100.0);
                     c.sensors.poll_ms = c.sensors.poll_ms.clamp(100, 5000);
                     c.sensors.history_size = c.sensors.history_size.clamp(30, 600);
+                    c.rgb.dram_addresses.retain(|&a| (0x08..=0x77).contains(&a));
+                    c.rgb.update_hz = c.rgb.update_hz.clamp(1.0, 20.0);
+                    c.rgb.dram_min_interval_s = c.rgb.dram_min_interval_s.clamp(0.1, 5.0);
+                    c.rgb.gamma = c.rgb.gamma.clamp(0.5, 4.0);
+                    c.rgb.brightness_exp = c.rgb.brightness_exp.clamp(0.5, 4.0);
+                    c.rgb.ema_alpha = c.rgb.ema_alpha.clamp(0.02, 1.0);
                     c
                 }
                 Err(e) => {

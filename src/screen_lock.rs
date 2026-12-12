@@ -5,11 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 const DBUS_BUS_SESSION: c_int = 0;
+const DBUS_BUS_SYSTEM: c_int = 1;
 const DBUS_TYPE_BOOLEAN: c_int = b'b' as c_int;
 
 #[repr(C, align(8))]
 struct DBusMessageIter([u64; 24]);
 
+type FnThreadsInit = unsafe extern "C" fn() -> u32;
 type FnBusGet = unsafe extern "C" fn(c_int, *mut c_void) -> *mut c_void;
 type FnBusAddMatch = unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void);
 type FnFlush = unsafe extern "C" fn(*mut c_void);
@@ -27,17 +29,54 @@ pub fn spawn_lock_watcher(locked: Arc<AtomicBool>, running: &'static AtomicBool)
     let _ = std::thread::Builder::new()
         .name("dbus-lock".into())
         .spawn(move || {
-            if let Err(e) = watch_loop(&locked, running) {
+            if let Err(e) = watch_bool_signal(
+                DBUS_BUS_SESSION,
+                "org.freedesktop.ScreenSaver",
+                "ActiveChanged",
+                "DPMS/RGB lock blanking",
+                &locked,
+                running,
+            ) {
                 eprintln!("monolith: lock-screen watcher disabled ({e})");
             }
         });
 }
 
-fn watch_loop(locked: &AtomicBool, running: &AtomicBool) -> Result<(), String> {
+/// Spawns a zero-dependency system D-Bus watcher for `org.freedesktop.login1.Manager.PrepareForSleep(bool)`
+/// so display & RGB black out cleanly on suspend and restore on resume.
+pub fn spawn_sleep_watcher(suspended: Arc<AtomicBool>, running: &'static AtomicBool) {
+    let _ = std::thread::Builder::new()
+        .name("dbus-sleep".into())
+        .spawn(move || {
+            if let Err(e) = watch_bool_signal(
+                DBUS_BUS_SYSTEM,
+                "org.freedesktop.login1.Manager",
+                "PrepareForSleep",
+                "suspend/resume handling",
+                &suspended,
+                running,
+            ) {
+                eprintln!("monolith: sleep watcher disabled ({e})");
+            }
+        });
+}
+
+fn watch_bool_signal(
+    bus_type: c_int,
+    iface_str: &str,
+    member_str: &str,
+    purpose: &str,
+    flag: &AtomicBool,
+    running: &AtomicBool,
+) -> Result<(), String> {
     unsafe {
         let lib = Library::new("libdbus-1.so.3")
             .or_else(|_| Library::new("libdbus-1.so"))
             .map_err(|e| format!("libdbus-1 load failed: {e}"))?;
+
+        if let Ok(threads_init) = lib.get::<FnThreadsInit>(b"dbus_threads_init_default\0") {
+            let _ = threads_init();
+        }
 
         let bus_get: Symbol<FnBusGet> = lib.get(b"dbus_bus_get\0").map_err(|e| e.to_string())?;
         let add_match: Symbol<FnBusAddMatch> =
@@ -66,25 +105,25 @@ fn watch_loop(locked: &AtomicBool, running: &AtomicBool) -> Result<(), String> {
             .get(b"dbus_message_unref\0")
             .map_err(|e| e.to_string())?;
 
-        let conn = bus_get(DBUS_BUS_SESSION, std::ptr::null_mut());
+        let conn = bus_get(bus_type, std::ptr::null_mut());
         if conn.is_null() {
-            return Err("could not connect to session D-Bus".into());
+            return Err("could not connect to D-Bus".into());
         }
 
-        let rule = CString::new(
-            "type='signal',interface='org.freedesktop.ScreenSaver',member='ActiveChanged'",
-        )
+        let rule = CString::new(format!(
+            "type='signal',interface='{iface_str}',member='{member_str}'"
+        ))
         .unwrap();
-        let iface = CString::new("org.freedesktop.ScreenSaver").unwrap();
-        let member = CString::new("ActiveChanged").unwrap();
+        let iface = CString::new(iface_str).unwrap();
+        let member = CString::new(member_str).unwrap();
 
         add_match(conn, rule.as_ptr(), std::ptr::null_mut());
         flush(conn);
-        eprintln!("monolith: watching org.freedesktop.ScreenSaver.ActiveChanged for DPMS blanking");
+        eprintln!("monolith: watching {iface_str}.{member_str} for {purpose}");
 
         while running.load(Ordering::Relaxed) {
             if read_write(conn, 500) == 0 {
-                return Err("session D-Bus disconnected".into());
+                return Err("D-Bus disconnected".into());
             }
             loop {
                 let msg = pop_msg(conn);
@@ -97,8 +136,7 @@ fn watch_loop(locked: &AtomicBool, running: &AtomicBool) -> Result<(), String> {
                     {
                         let mut active: u32 = 0;
                         iter_get_basic(&mut iter, (&mut active as *mut u32).cast());
-                        let is_locked = active != 0;
-                        locked.store(is_locked, Ordering::SeqCst);
+                        flag.store(active != 0, Ordering::SeqCst);
                     }
                 }
                 msg_unref(msg);

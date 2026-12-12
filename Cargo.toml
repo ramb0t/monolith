@@ -1,8 +1,9 @@
 [package]
 name = "monolith"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Low-overhead native DRM/KMS hardware telemetry display for 8.8\" HDMI screens"
+default-run = "monolith"
+description = "Low-overhead native DRM/KMS hardware telemetry display and chassis RGB daemon"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

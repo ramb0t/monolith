@@ -27,3 +27,29 @@ disk_mount = "/"
 poll_ms = 250
 # History points shown in sparklines (at 1 Hz history push = 120s window)
 history_size = 120
+
+[rgb]
+# Direct hidraw (Gigabyte IT5711) + i2c-dev (ENE DDR5 DRAM) ambient & thermal RGB
+enabled = true
+default_profile = "ambient"
+blank_on_lock = true
+smbus_adapter = "SMBus PIIX4 adapter port 0 at 0b00"
+dram_addresses = [0x71, 0x73]
+# Physical LED counts on lumen:
+#   dled1 = 24 (2× 12-LED bottom intake fans in series, under GPU)
+#   dled2 = 0  (unconnected)
+#   dled3 = 24 (0..11 CPU waterblock/VRM, 12..23 top rad + rear exhaust)
+dled1 = 24
+dled2 = 0
+dled3 = 24
+update_hz = 4.0
+dram_min_interval_s = 0.65
+gamma = 2.0
+brightness_exp = 1.35
+ema_alpha = 0.18
+cpu_cool_c = 52.0
+cpu_hot_c = 88.0
+gpu_cool_c = 44.0
+gpu_hot_c = 78.0
+ambient_cpu_start_c = 72.0
+ambient_gpu_start_c = 60.0
