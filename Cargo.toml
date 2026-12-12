@@ -1,0 +1,21 @@
+[package]
+name = "monolith"
+version = "0.1.0"
+edition = "2021"
+description = "Low-overhead native DRM/KMS hardware telemetry display for 8.8\" HDMI screens"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+drm = "0.14"
+fontdue = "0.9"
+libc = "0.2"
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+tiny-skia = "0.11"
+toml = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

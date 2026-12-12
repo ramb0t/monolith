@@ -1,0 +1,20 @@
+# systemd user unit for Monolith (8.8" internal HDMI DRM/KMS telemetry display).
+# Installed copy: ~/.config/systemd/user/monolith.service
+
+[Unit]
+Description=Monolith DRM/KMS hardware telemetry display
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Dev/Personal/monolith
+ExecStart=%h/Dev/Personal/monolith/target/release/monolith --config %h/Dev/Personal/monolith/config.toml
+Restart=on-failure
+RestartSec=3
+RestartSteps=3
+RestartMaxDelaySec=15
+
+[Install]
+WantedBy=graphical-session.target

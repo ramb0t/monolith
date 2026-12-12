@@ -1,0 +1,27 @@
+# Monolith configuration — 8.8" internal HDMI DRM/KMS display
+
+[display]
+# Stable by-path symlink for the AMD Radeon 610M iGPU (card0)
+drm_device = "/dev/dri/by-path/pci-0000:11:00.0-card"
+# Connector name (or "" to auto-pick the first connected output on drm_device)
+connector = "HDMI-A-3"
+# Degrees clockwise: 0, 90, 180, or 270 (180 matches KScreen Rotation: 4 inverted portrait)
+rotation = 180
+# Software brightness 0..100
+brightness = 90
+# Adaptive animation FPS: smooth 30 FPS when idle, full 60 FPS when CPU/GPU is active
+fps = 60
+fps_idle = 30
+# CPU or GPU % threshold to boost from fps_idle -> fps
+active_threshold = 15.0
+
+[sensors]
+cpu_label = "Ryzen 9 9950X3D"
+gpu_label = "NVIDIA RTX 3060"
+eth_interface = "enp8s0"
+cpu_fan = "it8628/fan1"
+disk_mount = "/"
+# Fast sensor poll interval in milliseconds (CPU/GPU/IO/Net)
+poll_ms = 250
+# History points shown in sparklines (at 1 Hz history push = 120s window)
+history_size = 120

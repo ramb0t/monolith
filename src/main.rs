@@ -1,0 +1,212 @@
+mod config;
+mod drm_out;
+mod render;
+mod sensors;
+
+use chrono::Timelike;
+use config::Config;
+use drm_out::DrmDisplay;
+use render::{AnimState, DirtyFlags, Renderer};
+use sensors::{SensorPoller, SensorSnapshot};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+static RUNNING: AtomicBool = AtomicBool::new(true);
+
+extern "C" fn handle_signal(_: libc::c_int) {
+    RUNNING.store(false, Ordering::SeqCst);
+}
+
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, handle_signal as *const () as libc::sighandler_t);
+    }
+}
+
+fn main() {
+    install_signal_handlers();
+
+    let mut config_path = PathBuf::from("config.toml");
+    let mut preview_path: Option<PathBuf> = None;
+    let mut bench_frames: Option<u32> = None;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--config" | "-c" => {
+                if let Some(p) = args.next() {
+                    config_path = PathBuf::from(p);
+                }
+            }
+            "--preview" => {
+                preview_path = Some(PathBuf::from(
+                    args.next().unwrap_or_else(|| "/tmp/monolith-preview.png".into()),
+                ));
+            }
+            "--bench" => {
+                bench_frames = Some(
+                    args.next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(60),
+                );
+            }
+            "--help" | "-h" => {
+                println!("monolith — low-overhead DRM/KMS hardware telemetry display");
+                println!("  -c, --config PATH     path to config.toml (default: ./config.toml)");
+                println!("      --preview PATH    render live sensor preview to PNG and exit");
+                println!("      --bench N         benchmark N rendered frames and exit");
+                return;
+            }
+            other => {
+                eprintln!("monolith: unknown argument: {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let cfg = Config::load(&config_path);
+    let mut poller = SensorPoller::new(cfg.sensors.clone());
+    let mut snap = SensorSnapshot::new(cfg.sensors.history_size);
+    let mut anim = AnimState::new();
+    let mut renderer = Renderer::new(&cfg.sensors);
+
+    // Offline preview mode: collect ~2.5s of real sensor data & history, write PNG, exit.
+    if let Some(out) = preview_path {
+        poller.poll(&mut snap);
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(300));
+            poller.poll(&mut snap);
+        }
+        anim.step(&snap, 1.0);
+        renderer.render(&anim, &snap);
+        if let Err(e) = renderer.pixmap().save_png(&out) {
+            eprintln!("monolith: failed to save preview {}: {e}", out.display());
+            std::process::exit(1);
+        }
+        println!("wrote preview {}", out.display());
+        return;
+    }
+
+    // Benchmark mode: measure per-frame render cost & process RSS
+    if let Some(n) = bench_frames {
+        poller.poll(&mut snap);
+        std::thread::sleep(Duration::from_millis(250));
+        poller.poll(&mut snap);
+        anim.step(&snap, 0.033);
+        let t0 = Instant::now();
+        for _ in 0..n {
+            anim.step(&snap, 0.033);
+            renderer.render(&anim, &snap);
+        }
+        let elapsed = t0.elapsed();
+        let ms_per_frame = elapsed.as_secs_f64() * 1000.0 / n as f64;
+        let rss_mb = read_self_rss_mb().unwrap_or(0.0);
+        println!(
+            "bench: {n} frames in {:.1} ms ({:.2} ms/frame), RSS = {:.1} MB",
+            elapsed.as_secs_f64() * 1000.0,
+            ms_per_frame,
+            rss_mb
+        );
+        return;
+    }
+
+    // Live DRM/KMS mode
+    let mut display = match DrmDisplay::open(
+        &cfg.display.drm_device,
+        &cfg.display.connector,
+        cfg.display.rotation,
+        cfg.display.brightness,
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("monolith: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let poll_interval = Duration::from_millis(cfg.sensors.poll_ms);
+    let active_frame_interval = Duration::from_secs_f64(1.0 / cfg.display.fps as f64);
+    let idle_frame_interval = Duration::from_secs_f64(1.0 / cfg.display.fps_idle as f64);
+
+    // Prime sensors immediately so the first visible frame has live data
+    poller.poll(&mut snap);
+    std::thread::sleep(Duration::from_millis(120));
+    poller.poll(&mut snap);
+    anim.step(&snap, 1.0);
+    renderer.render(&anim, &snap);
+    // Blit initial full frame to back slot (remaining dirty=1 syncs other slot on next flip)
+    let (pm, dirty) = renderer.pixmap_and_dirty_mut();
+    if let Err(e) = display.present_dirty(pm, dirty) {
+        eprintln!("monolith: initial present failed: {e}");
+        std::process::exit(1);
+    }
+
+    let mut last_poll = Instant::now();
+    let mut last_frame = Instant::now();
+    let mut last_sec = chrono::Local::now().second();
+
+    while RUNNING.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        let mut flags = DirtyFlags::default();
+
+        if now.duration_since(last_poll) >= poll_interval {
+            flags.poll = poller.poll(&mut snap);
+            last_poll = now;
+        }
+
+        let sec = chrono::Local::now().second();
+        if sec != last_sec {
+            last_sec = sec;
+            flags.clock = true;
+        }
+
+        let dt = now.duration_since(last_frame).as_secs_f32().clamp(0.001, 0.25);
+        flags.anim = anim.step(&snap, dt);
+
+        if flags.any() {
+            renderer.render_dirty(&anim, &snap, flags);
+            let (pm, dirty) = renderer.pixmap_and_dirty_mut();
+            if let Err(e) = display.present_dirty(pm, dirty) {
+                eprintln!("monolith: present failed: {e}");
+                std::process::exit(1);
+            }
+            last_frame = Instant::now();
+        }
+
+        // Adaptive FPS: boost to full 60 FPS under CPU/GPU load, 30 FPS when idle, sleep when settled
+        let busy = snap.cpu_pct >= cfg.display.active_threshold
+            || snap.gpu_pct >= cfg.display.active_threshold;
+        let frame_interval = if busy {
+            active_frame_interval
+        } else {
+            idle_frame_interval
+        };
+
+        let next_poll = last_poll + poll_interval;
+        let wake_at = if flags.anim.any() {
+            (last_frame + frame_interval).min(next_poll)
+        } else {
+            next_poll.min(Instant::now() + Duration::from_millis(100))
+        };
+        let now2 = Instant::now();
+        if wake_at > now2 {
+            std::thread::sleep(wake_at - now2);
+        }
+    }
+
+    eprintln!("monolith: shutting down, blanking display");
+    display.blank_and_off();
+}
+
+fn read_self_rss_mb() -> Option<f64> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in s.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: f64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024.0);
+        }
+    }
+    None
+}
