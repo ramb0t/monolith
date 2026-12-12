@@ -18,6 +18,10 @@ connected to the AMD Radeon 610M iGPU (`HDMI-A-3`), completely isolated from KDE
   gradient-filled area sparklines with live peak scale badges, and thermal-reactive temperatures.
 - **Zero-subprocess sensors**: Direct `/proc` & `/sys/class/hwmon` reads (physical disks only,
   excluding `dm-*` / `zram*`) + dynamic `libnvidia-ml.so.1` FFI.
+- **Zero-interference scheduling & idle power**: `monolith.service` pins to a single CCD1 core
+  (`CPUAffinity=15 31`, off CCD0's 3D V-Cache) with `Nice=15` and `CPUSchedulingPolicy=batch`, and
+  watches `org.freedesktop.ScreenSaver.ActiveChanged` via `libdbus-1` to blank/DPMS-off `HDMI-A-3`
+  and pause polling when the desktop locks.
 
 ## Build & Preview
 

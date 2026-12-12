@@ -187,7 +187,21 @@ impl DrmDisplay {
             &[self.conn],
             Some(self.mode),
         );
+        self.front = back;
         set_dpms(&self.card, self.conn, 3); // DRM_MODE_DPMS_OFF = 3
+    }
+
+    pub fn wake_up(&mut self) -> Result<(), String> {
+        set_dpms(&self.card, self.conn, 0); // DRM_MODE_DPMS_ON = 0
+        self.card
+            .set_crtc(
+                self.crtc,
+                Some(self.slots[self.front].fb),
+                (0, 0),
+                &[self.conn],
+                Some(self.mode),
+            )
+            .map_err(|e| format!("wake_up set_crtc failed: {e}"))
     }
 }
 

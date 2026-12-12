@@ -11,6 +11,10 @@ StartLimitIntervalSec=0
 Type=simple
 WorkingDirectory=%h/Dev/Personal/monolith
 ExecStart=%h/Dev/Personal/monolith/target/release/monolith --config %h/Dev/Personal/monolith/config.toml
+# Keep off CCD0 (96 MB 3D V-Cache) and yield to interactive/compute workloads
+CPUAffinity=15 31
+Nice=15
+CPUSchedulingPolicy=batch
 Restart=on-failure
 RestartSec=3
 RestartSteps=3

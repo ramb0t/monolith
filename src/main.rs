@@ -1,6 +1,7 @@
 mod config;
 mod drm_out;
 mod render;
+mod screen_lock;
 mod sensors;
 
 use chrono::Timelike;
@@ -10,6 +11,7 @@ use render::{AnimState, DirtyFlags, Renderer};
 use sensors::{SensorPoller, SensorSnapshot};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
@@ -143,11 +145,46 @@ fn main() {
         std::process::exit(1);
     }
 
+    let screen_locked = Arc::new(AtomicBool::new(false));
+    if cfg.display.blank_on_lock {
+        screen_lock::spawn_lock_watcher(Arc::clone(&screen_locked), &RUNNING);
+    }
+
+    let mut is_blanked = false;
     let mut last_poll = Instant::now();
     let mut last_frame = Instant::now();
     let mut last_sec = chrono::Local::now().second();
 
     while RUNNING.load(Ordering::Relaxed) {
+        if screen_locked.load(Ordering::Relaxed) {
+            if !is_blanked {
+                eprintln!("monolith: screen locked, DPMS off & pausing");
+                display.blank_and_off();
+                is_blanked = true;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        } else if is_blanked {
+            eprintln!("monolith: screen unlocked, waking display");
+            if let Err(e) = display.wake_up() {
+                eprintln!("monolith: {e}");
+                std::process::exit(1);
+            }
+            is_blanked = false;
+            poller.poll(&mut snap);
+            anim.step(&snap, 1.0);
+            renderer.render(&anim, &snap);
+            let (pm, dirty) = renderer.pixmap_and_dirty_mut();
+            if let Err(e) = display.present_dirty(pm, dirty) {
+                eprintln!("monolith: wake present failed: {e}");
+                std::process::exit(1);
+            }
+            last_poll = Instant::now();
+            last_frame = last_poll;
+            last_sec = chrono::Local::now().second();
+            continue;
+        }
+
         let now = Instant::now();
         let mut flags = DirtyFlags::default();
 

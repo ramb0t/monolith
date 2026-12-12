@@ -18,6 +18,7 @@ pub struct DisplayConfig {
     pub fps: u32,
     pub fps_idle: u32,
     pub active_threshold: f32,
+    pub blank_on_lock: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,6 +52,7 @@ impl Default for DisplayConfig {
             fps: 60,
             fps_idle: 30,
             active_threshold: 15.0,
+            blank_on_lock: true,
         }
     }
 }
