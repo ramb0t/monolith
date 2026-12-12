@@ -42,6 +42,7 @@ pub struct DisplayConfig {
     pub brightness: u8,
     pub fps: u32,
     pub fps_idle: u32,
+    pub graph_fps: u32,
     pub active_threshold: f32,
     pub blank_on_lock: bool,
 }
@@ -53,8 +54,13 @@ pub struct SensorsConfig {
     pub gpu_label: String,
     pub eth_interface: String,
     pub cpu_fan: String,
+    pub pump_fan: String,
+    pub vrm_fan: String,
+    pub case_fans: Vec<String>,
+    pub vrm_temp: String,
     pub disk_mount: String,
     pub poll_ms: u64,
+    pub history_push_ms: u64,
     pub history_size: usize,
 }
 
@@ -103,6 +109,7 @@ impl Default for DisplayConfig {
             brightness: 90,
             fps: 60,
             fps_idle: 30,
+            graph_fps: 8,
             active_threshold: 15.0,
             blank_on_lock: true,
         }
@@ -115,10 +122,19 @@ impl Default for SensorsConfig {
             cpu_label: "Ryzen 9 9950X3D".into(),
             gpu_label: "NVIDIA RTX 3060".into(),
             eth_interface: "enp8s0".into(),
-            cpu_fan: "it8628/fan1".into(),
+            cpu_fan: "it8696/fan1".into(),
+            pump_fan: "it8696/fan5".into(),
+            vrm_fan: "it8696/fan2".into(),
+            case_fans: vec![
+                "it8696/fan3".into(),
+                "it8696/fan4".into(),
+                "it8696/fan6".into(),
+            ],
+            vrm_temp: "it8696/temp5".into(),
             disk_mount: "/".into(),
             poll_ms: 250,
-            history_size: 120,
+            history_push_ms: 250,
+            history_size: 240,
         }
     }
 }
@@ -131,8 +147,10 @@ impl Config {
                     c.display.brightness = c.display.brightness.min(100);
                     c.display.fps = c.display.fps.clamp(1, 60);
                     c.display.fps_idle = c.display.fps_idle.clamp(1, c.display.fps);
+                    c.display.graph_fps = c.display.graph_fps.min(c.display.fps);
                     c.display.active_threshold = c.display.active_threshold.clamp(0.0, 100.0);
                     c.sensors.poll_ms = c.sensors.poll_ms.clamp(100, 5000);
+                    c.sensors.history_push_ms = c.sensors.history_push_ms.clamp(c.sensors.poll_ms, 5000);
                     c.sensors.history_size = c.sensors.history_size.clamp(30, 600);
                     c.rgb.dram_addresses.retain(|&a| (0x08..=0x77).contains(&a));
                     c.rgb.update_hz = c.rgb.update_hz.clamp(1.0, 30.0);

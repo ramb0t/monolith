@@ -15,7 +15,8 @@ See [CHANGELOG.md](CHANGELOG.md) for release history (current: **v0.2.0**).
   - Pre-rendered obsidian/teal card layout (`tiny-skia` + embedded JetBrains Mono via cached `fontdue` glyphs).
   - Per-band dirty rendering + double-buffered persistently-`mmap`ed `XRGB8888` dumb buffers with strictly forward write-combining row blits and tear-free vsynced page flips.
   - Adaptive framerate: smooth **30 FPS** when idle, boosts to **60 FPS** under CPU/GPU load, sleeps completely when settled.
-  - Displays live clock, CPU % / temp / clock / PPT watts / fan RPM / 4×8 CCD0+CCD1 per-core heatmap / sparkline, GPU % / temp / watts / VRAM / sparkline, Memory GiB + %, Ethernet ↓/↑ sparklines, and Root disk usage + physical-disk-only Read/Write MB/s (excludes `dm-*` / `zram*` double-counting).
+  - Displays live clock, CPU % / temp / clock / CCD0+CCD1 temps / PPT watts / 4×8 core heatmap / sparkline, GPU % / temp / watts / VRAM / fan % / sparkline, dedicated **COOLING** card (AIO pump, rad, case avg, VRM fan RPM + VRM temp), Memory GiB + % + DDR5 DIMM temps, Ethernet ↓/↑ sparklines, and Root disk usage + NVMe drive temps + physical-disk-only Read/Write MB/s (excludes `dm-*` / `zram*` double-counting).
+  - Smooth monotone cubic (Fritsch–Carlson) sparklines sampled at **4 Hz** (60 s rolling window) with seamless sub-pixel oscilloscope scrolling (`graph_fps = 8`, ~0.9 px/frame) and eased autoscale ceilings.
 - **Integrated chassis RGB (`[rgb]`, optional)**:
   - Runs on a decoupled background thread (`monolith-rgb`) with `Condvar` wakeup and `poll(2)`-driven Unix socket IPC — never blocks display vsync and does zero work on static profiles.
   - **Gigabyte B850M AORUS PRO WIFI7 (`IT5711`, `048d:5711`)** over `hidraw`: `D_LED1` (24 LEDs, bottom intake fans), `D_LED3` (24 LEDs: `0–11` CPU waterblock/VRM, `12–23` top rad + rear exhaust), plus onboard `Accent`, `Logo`, `12V`.
@@ -88,12 +89,16 @@ systemctl --user restart monolith
 | `[display]` | `connector` | `"HDMI-A-3"` | DRM connector name (`""` = first connected) |
 | `[display]` | `rotation` | `180` | Panel rotation (`0`, `90`, `180`, `270`) |
 | `[display]` | `brightness` | `90` | Software brightness `0..100` |
-| `[display]` | `fps` / `fps_idle` | `60` / `30` | Active vs idle animation target FPS |
+| `[display]` | `fps` / `fps_idle` | `60` / `30` | Active vs idle bar animation target FPS |
+| `[display]` | `graph_fps` | `8` | Smooth oscilloscope scroll rate for active sparklines (`0` = sample rate only) |
 | `[display]` | `active_threshold` | `15.0` | CPU or GPU % threshold to boost to `fps` |
 | `[display]` | `blank_on_lock` | `true` | DPMS-off & pause polling on screen lock |
 | `[sensors]` | `eth_interface` | `"enp8s0"` | Network interface for ↓/↑ graphs |
-| `[sensors]` | `cpu_fan` | `"it8628/fan1"` | `chip/fan` hwmon channel for RPM readout |
-| `[sensors]` | `poll_ms` | `250` | Fast sensor poll interval (ms) |
+| `[sensors]` | `cpu_fan` / `pump_fan` / `vrm_fan` | `it8696/fan1`, `fan5`, `fan2` | Rad, AIO pump, and VRM fan hwmon channels |
+| `[sensors]` | `case_fans` | `it8696/fan3,4,6` | Case fan hwmon channels (averaged) |
+| `[sensors]` | `vrm_temp` | `"it8696/temp5"` | Motherboard VRM MOS temperature channel |
+| `[sensors]` | `poll_ms` / `history_push_ms` | `250` / `250` | Fast sensor poll & sparkline sample intervals (ms) |
+| `[sensors]` | `history_size` | `240` | Sparkline sample buffer (240 @ 4 Hz = 60 s window) |
 | `[rgb]` | `enabled` | `true` | Enable integrated chassis RGB worker |
 | `[rgb]` | `default_profile` | `"ambient"` | Initial profile if no saved state exists |
 | `[rgb]` | `blank_on_lock` | `true` | Turn off RGB on screen lock / suspend |

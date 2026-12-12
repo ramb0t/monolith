@@ -12,6 +12,8 @@ brightness = 90
 # Adaptive animation FPS: smooth 30 FPS when idle, full 60 FPS when CPU/GPU is active
 fps = 60
 fps_idle = 30
+# Smooth oscilloscope scrolling rate for active sparklines (8 Hz ≈ 0.9 px/step; 0 = sample rate only)
+graph_fps = 8
 # CPU or GPU % threshold to boost from fps_idle -> fps
 active_threshold = 15.0
 # Pause polling and power off HDMI-A-3 (DPMS Off) when the KDE screen locks
@@ -21,12 +23,18 @@ blank_on_lock = true
 cpu_label = "Ryzen 9 9950X3D"
 gpu_label = "NVIDIA RTX 3060"
 eth_interface = "enp8s0"
-cpu_fan = "it8628/fan1"
+cpu_fan = "it8696/fan1"
+pump_fan = "it8696/fan5"
+vrm_fan = "it8696/fan2"
+case_fans = ["it8696/fan3", "it8696/fan4", "it8696/fan6"]
+vrm_temp = "it8696/temp5"
 disk_mount = "/"
 # Fast sensor poll interval in milliseconds (CPU/GPU/IO/Net)
 poll_ms = 250
-# History points shown in sparklines (at 1 Hz history push = 120s window)
-history_size = 120
+# Sparkline history sample interval in milliseconds (250 ms = 4 Hz)
+history_push_ms = 250
+# History points shown in sparklines (240 samples at 4 Hz = 60s window)
+history_size = 240
 
 [rgb]
 # Direct hidraw (Gigabyte IT5711) + i2c-dev (ENE DDR5 DRAM) ambient & thermal RGB

@@ -9,6 +9,12 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Standalone minimal udev rule (`60-monolith-rgb.rules`) for `IT5711` (`048d:5711`) and AMD PIIX4 port 0 SMBus so `openrgb` / `openrgb-udev-rules` are no longer required.
 - Tracked `10-drm-devices.conf` KWin GPU isolation drop-in in the repo.
 - Idempotent `./install.sh` and `./uninstall.sh` scripts (with `--no-build`, `--no-kwin`, `--no-udev`, and `--purge` flags).
+- **Cooling, Memory & Drive thermal telemetry**:
+  - Dedicated **COOLING** card displaying AIO pump (`it8696/fan5`), CPU rad (`fan1`), case fan average (`fan3`/`fan4`/`fan6`), and VRM fan (`fan2`) RPMs plus VRM MOS temperature (`temp5`), with low-RPM warning color on pump failure.
+  - Auto-discovered DDR5 DIMM temperatures (`spd5118`) in the **MEM** card header, NVMe Composite drive temperatures (`nvme0`/`nvme1`) in the **DISK** card header, `k10temp` CCD0/CCD1 die temperatures in the **CPU** card, and NVML GPU fan % in the **GPU** card.
+- **Smoother, higher-frequency sparklines**:
+  - Increased history sampling 4× from 1 Hz to **4 Hz** (`history_push_ms = 250`, `history_size = 240` for a 60 s window).
+  - Replaced polygonal sparklines with overshoot-free monotone cubic Hermite (Fritsch–Carlson) curves, seamless de Casteljau sub-pixel oscilloscope scrolling (`graph_fps = 8`, ~0.9 px/frame), eased autoscale ceilings, and flat-series skip optimization.
 
 ### Improved & Fixed
 - **Smoother, glitch-free chassis RGB animations**:

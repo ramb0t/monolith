@@ -87,10 +87,11 @@ fn main() {
     // Offline preview mode: collect ~2.5s of real sensor data & history, write PNG, exit.
     if let Some(out) = preview_path {
         poller.poll(&mut snap);
-        for _ in 0..8 {
-            std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(260));
             poller.poll(&mut snap);
         }
+        anim.graph_scroll = 1.0;
         anim.step(&snap, 1.0);
         renderer.render(&anim, &snap);
         if let Err(e) = renderer.pixmap().save_png(&out) {
@@ -139,13 +140,20 @@ fn main() {
     };
 
     let poll_interval = Duration::from_millis(cfg.sensors.poll_ms);
+    let hist_period_s = (cfg.sensors.history_push_ms as f32 / 1000.0).max(0.1);
     let active_frame_interval = Duration::from_secs_f64(1.0 / cfg.display.fps as f64);
     let idle_frame_interval = Duration::from_secs_f64(1.0 / cfg.display.fps_idle as f64);
+    let graph_interval = if cfg.display.graph_fps > 0 {
+        Some(Duration::from_secs_f64(1.0 / cfg.display.graph_fps as f64))
+    } else {
+        None
+    };
 
     // Prime sensors immediately so the first visible frame has live data
     poller.poll(&mut snap);
     std::thread::sleep(Duration::from_millis(120));
     poller.poll(&mut snap);
+    anim.graph_scroll = if graph_interval.is_some() { 0.0 } else { 1.0 };
     anim.step(&snap, 1.0);
     renderer.render(&anim, &snap);
     // Blit initial full frame to back slot (remaining dirty=1 syncs other slot on next flip)
@@ -179,7 +187,9 @@ fn main() {
 
     let mut is_blanked = false;
     let mut last_poll = Instant::now();
-    let mut last_frame = Instant::now();
+    let mut last_hist_push = last_poll;
+    let mut last_graph_frame = last_poll;
+    let mut last_frame = last_poll;
     let mut last_sec = chrono::Local::now().second();
 
     while RUNNING.load(Ordering::Relaxed) {
@@ -224,6 +234,7 @@ fn main() {
                 t.gpu_pct = snap.gpu_pct;
                 t.valid = true;
             }
+            anim.graph_scroll = if graph_interval.is_some() { 0.0 } else { 1.0 };
             anim.step(&snap, 1.0);
             renderer.render(&anim, &snap);
             let (pm, dirty) = renderer.pixmap_and_dirty_mut();
@@ -232,6 +243,8 @@ fn main() {
                 std::process::exit(1);
             }
             last_poll = Instant::now();
+            last_hist_push = last_poll;
+            last_graph_frame = last_poll;
             last_frame = last_poll;
             last_sec = chrono::Local::now().second();
             continue;
@@ -242,6 +255,11 @@ fn main() {
 
         if now.duration_since(last_poll) >= poll_interval {
             flags.poll = poller.poll(&mut snap);
+            if flags.poll.history {
+                last_hist_push = now;
+                last_graph_frame = now;
+                anim.graph_scroll = if graph_interval.is_some() { 0.0 } else { 1.0 };
+            }
             if let Ok(mut t) = rgb_telemetry.lock() {
                 t.cpu_temp_c = snap.cpu_temp.unwrap_or(t.cpu_temp_c);
                 t.gpu_temp_c = snap.gpu_temp.unwrap_or(t.gpu_temp_c);
@@ -250,6 +268,13 @@ fn main() {
                 t.valid = true;
             }
             last_poll = now;
+        } else if let Some(g_int) = graph_interval {
+            if now.duration_since(last_graph_frame) >= g_int {
+                anim.graph_scroll =
+                    (now.duration_since(last_hist_push).as_secs_f32() / hist_period_s).clamp(0.0, 1.0);
+                flags.graph_scroll = true;
+                last_graph_frame = now;
+            }
         }
 
         let sec = chrono::Local::now().second();
@@ -281,11 +306,14 @@ fn main() {
         };
 
         let next_poll = last_poll + poll_interval;
-        let wake_at = if flags.anim.any() {
+        let mut wake_at = if flags.anim.any() {
             (last_frame + frame_interval).min(next_poll)
         } else {
             next_poll.min(Instant::now() + Duration::from_millis(100))
         };
+        if let Some(g_int) = graph_interval {
+            wake_at = wake_at.min(last_graph_frame + g_int);
+        }
         let now2 = Instant::now();
         if wake_at > now2 {
             std::thread::sleep(wake_at - now2);

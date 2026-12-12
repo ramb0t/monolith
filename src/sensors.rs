@@ -11,14 +11,20 @@ use std::time::Instant;
 pub struct SensorSnapshot {
     pub cpu_pct: f32,
     pub cpu_temp: Option<f32>,
+    pub cpu_ccd_temps: [Option<f32>; 2],
     pub cpu_freq_ghz: f32,
     pub cpu_power_w: Option<f32>,
     pub cpu_fan_rpm: Option<u32>,
+    pub pump_rpm: Option<u32>,
+    pub vrm_fan_rpm: Option<u32>,
+    pub case_fan_rpm: Option<u32>,
+    pub vrm_temp: Option<f32>,
     pub cpu_cores: [f32; 32],
 
     pub gpu_pct: f32,
     pub gpu_temp: Option<f32>,
     pub gpu_power_w: Option<f32>,
+    pub gpu_fan_pct: Option<u32>,
     pub gpu_vram_used_gb: f32,
     pub gpu_vram_total_gb: f32,
     pub gpu_vram_pct: f32,
@@ -26,6 +32,7 @@ pub struct SensorSnapshot {
     pub mem_used_gb: f32,
     pub mem_total_gb: f32,
     pub mem_pct: f32,
+    pub mem_temps: Vec<f32>,
 
     pub net_rx_bps: f32,
     pub net_tx_bps: f32,
@@ -35,6 +42,7 @@ pub struct SensorSnapshot {
     pub disk_pct: f32,
     pub disk_read_mbs: f32,
     pub disk_write_mbs: f32,
+    pub drive_temps: Vec<f32>,
 
     pub hist_cpu: VecDeque<f32>,
     pub hist_gpu: VecDeque<f32>,
@@ -50,19 +58,26 @@ impl SensorSnapshot {
         let mut s = Self {
             cpu_pct: 0.0,
             cpu_temp: None,
+            cpu_ccd_temps: [None, None],
             cpu_freq_ghz: 0.0,
             cpu_power_w: None,
             cpu_fan_rpm: None,
+            pump_rpm: None,
+            vrm_fan_rpm: None,
+            case_fan_rpm: None,
+            vrm_temp: None,
             cpu_cores: [0.0; 32],
             gpu_pct: 0.0,
             gpu_temp: None,
             gpu_power_w: None,
+            gpu_fan_pct: None,
             gpu_vram_used_gb: 0.0,
             gpu_vram_total_gb: 0.0,
             gpu_vram_pct: 0.0,
             mem_used_gb: 0.0,
             mem_total_gb: 0.0,
             mem_pct: 0.0,
+            mem_temps: Vec::new(),
             net_rx_bps: 0.0,
             net_tx_bps: 0.0,
             disk_used_gb: 0.0,
@@ -70,6 +85,7 @@ impl SensorSnapshot {
             disk_pct: 0.0,
             disk_read_mbs: 0.0,
             disk_write_mbs: 0.0,
+            drive_temps: Vec::new(),
             hist_cpu: VecDeque::with_capacity(history_size),
             hist_gpu: VecDeque::with_capacity(history_size),
             hist_mem: VecDeque::with_capacity(history_size),
@@ -130,6 +146,7 @@ type FnGetHandle = unsafe extern "C" fn(c_uint, *mut NvmlDevice) -> c_int;
 type FnGetUtil = unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> c_int;
 type FnGetTemp = unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> c_int;
 type FnGetPower = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> c_int;
+type FnGetFan = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> c_int;
 type FnGetMem = unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> c_int;
 
 struct Nvml {
@@ -139,6 +156,7 @@ struct Nvml {
     fn_util: FnGetUtil,
     fn_temp: FnGetTemp,
     fn_power: FnGetPower,
+    fn_fan: Option<FnGetFan>,
     fn_mem: FnGetMem,
 }
 
@@ -162,6 +180,10 @@ impl Nvml {
             let fn_util: FnGetUtil = *lib.get::<FnGetUtil>(b"nvmlDeviceGetUtilizationRates\0").ok()?;
             let fn_temp: FnGetTemp = *lib.get::<FnGetTemp>(b"nvmlDeviceGetTemperature\0").ok()?;
             let fn_power: FnGetPower = *lib.get::<FnGetPower>(b"nvmlDeviceGetPowerUsage\0").ok()?;
+            let fn_fan: Option<FnGetFan> = lib
+                .get::<FnGetFan>(b"nvmlDeviceGetFanSpeed\0")
+                .ok()
+                .map(|s| *s);
             let fn_mem: FnGetMem = *lib.get::<FnGetMem>(b"nvmlDeviceGetMemoryInfo\0").ok()?;
             Some(Self {
                 _lib: lib,
@@ -170,6 +192,7 @@ impl Nvml {
                 fn_util,
                 fn_temp,
                 fn_power,
+                fn_fan,
                 fn_mem,
             })
         }
@@ -188,6 +211,12 @@ impl Nvml {
             let mut mw: c_uint = 0;
             if (self.fn_power)(self.dev, &mut mw) == 0 {
                 snap.gpu_power_w = Some(mw as f32 / 1000.0);
+            }
+            if let Some(fn_fan) = self.fn_fan {
+                let mut fan: c_uint = 0;
+                if fn_fan(self.dev, &mut fan) == 0 {
+                    snap.gpu_fan_pct = Some(fan);
+                }
             }
             let mut m = NvmlMemory {
                 total: 0,
@@ -222,8 +251,15 @@ pub struct SensorPoller {
     nvml: Option<Nvml>,
 
     cpu_temp_path: Option<PathBuf>,
+    cpu_ccd_paths: [Option<PathBuf>; 2],
     cpu_power_path: Option<PathBuf>,
     cpu_fan_path: Option<PathBuf>,
+    pump_fan_path: Option<PathBuf>,
+    vrm_fan_path: Option<PathBuf>,
+    case_fan_paths: Vec<PathBuf>,
+    vrm_temp_path: Option<PathBuf>,
+    mem_temp_paths: Vec<PathBuf>,
+    drive_temp_paths: Vec<PathBuf>,
     cpufreq_paths: Vec<PathBuf>,
 
     prev_total: CpuTicks,
@@ -259,16 +295,37 @@ impl SensorPoller {
     pub fn new(cfg: SensorsConfig) -> Self {
         let nvml = Nvml::open();
         let cpu_temp_path = find_hwmon_file(&["k10temp", "zenpower", "coretemp"], "temp1_input");
+        let cpu_ccd_paths = [
+            find_hwmon_file(&["k10temp"], "temp3_input"),
+            find_hwmon_file(&["k10temp"], "temp4_input"),
+        ];
         let cpu_power_path = find_hwmon_file(&["amdgpu"], "power1_input");
-        let cpu_fan_path = find_cpu_fan(&cfg.cpu_fan);
+        let cpu_fan_path = find_hwmon_channel(&cfg.cpu_fan, "fan");
+        let pump_fan_path = find_hwmon_channel(&cfg.pump_fan, "fan");
+        let vrm_fan_path = find_hwmon_channel(&cfg.vrm_fan, "fan");
+        let case_fan_paths: Vec<PathBuf> = cfg
+            .case_fans
+            .iter()
+            .filter_map(|s| find_hwmon_channel(s, "fan"))
+            .collect();
+        let vrm_temp_path = find_hwmon_channel(&cfg.vrm_temp, "temp");
+        let mem_temp_paths = find_all_hwmon_files("spd5118", "temp1_input");
+        let drive_temp_paths = find_nvme_temp_paths();
         let cpufreq_paths = find_cpufreq_paths();
 
         Self {
             cfg,
             nvml,
             cpu_temp_path,
+            cpu_ccd_paths,
             cpu_power_path,
             cpu_fan_path,
+            pump_fan_path,
+            vrm_fan_path,
+            case_fan_paths,
+            vrm_temp_path,
+            mem_temp_paths,
+            drive_temp_paths,
             cpufreq_paths,
             prev_total: CpuTicks::default(),
             prev_cores: [CpuTicks::default(); 32],
@@ -320,8 +377,9 @@ impl SensorPoller {
             flags.slow = true;
         }
 
-        // Push sparkline history at 1 Hz (120 samples = 2-minute window)
-        if self.last_hist_push.map_or(true, |t| now.duration_since(t).as_secs_f32() >= 0.98) {
+        // Push sparkline history at configured interval (default 250 ms = 4 Hz)
+        let hist_thresh_s = (self.cfg.history_push_ms as f32 / 1000.0) * 0.90;
+        if self.last_hist_push.map_or(true, |t| now.duration_since(t).as_secs_f32() >= hist_thresh_s) {
             if self.cpu_primed {
                 snap.push_history();
                 flags.history = true;
@@ -421,6 +479,11 @@ impl SensorPoller {
         if let Some(ref p) = self.cpu_temp_path {
             snap.cpu_temp = read_u64(p).map(|v| v as f32 / 1000.0);
         }
+        for i in 0..2 {
+            if let Some(ref p) = self.cpu_ccd_paths[i] {
+                snap.cpu_ccd_temps[i] = read_u64(p).map(|v| v as f32 / 1000.0);
+            }
+        }
         if let Some(ref p) = self.cpu_power_path {
             snap.cpu_power_w = read_u64(p).map(|raw| {
                 if raw > 1_000_000 {
@@ -432,6 +495,48 @@ impl SensorPoller {
         }
         if let Some(ref p) = self.cpu_fan_path {
             snap.cpu_fan_rpm = read_u64(p).map(|v| v as u32);
+        }
+        if let Some(ref p) = self.pump_fan_path {
+            snap.pump_rpm = read_u64(p).map(|v| v as u32);
+        }
+        if let Some(ref p) = self.vrm_fan_path {
+            snap.vrm_fan_rpm = read_u64(p).map(|v| v as u32);
+        }
+        if !self.case_fan_paths.is_empty() {
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            for p in &self.case_fan_paths {
+                if let Some(v) = read_u64(p) {
+                    if v > 0 {
+                        sum += v;
+                        count += 1;
+                    }
+                }
+            }
+            snap.case_fan_rpm = if count > 0 {
+                Some((sum / count) as u32)
+            } else {
+                Some(0)
+            };
+        }
+        if let Some(ref p) = self.vrm_temp_path {
+            snap.vrm_temp = read_u64(p).map(|v| v as f32 / 1000.0);
+        }
+        if !self.mem_temp_paths.is_empty() {
+            snap.mem_temps.clear();
+            for p in &self.mem_temp_paths {
+                if let Some(v) = read_u64(p) {
+                    snap.mem_temps.push(v as f32 / 1000.0);
+                }
+            }
+        }
+        if !self.drive_temp_paths.is_empty() {
+            snap.drive_temps.clear();
+            for p in &self.drive_temp_paths {
+                if let Some(v) = read_u64(p) {
+                    snap.drive_temps.push(v as f32 / 1000.0);
+                }
+            }
         }
     }
 
@@ -622,8 +727,60 @@ fn find_hwmon_file(chips: &[&str], filename: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_cpu_fan(spec: &str) -> Option<PathBuf> {
-    let (want_chip, want_fan) = spec.split_once('/').map_or((None, None), |(c, f)| (Some(c), Some(f)));
+fn find_all_hwmon_files(chip_want: &str, filename: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir("/sys/class/hwmon") else {
+        return out;
+    };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    for dir in dirs {
+        let Ok(name) = fs::read_to_string(dir.join("name")) else {
+            continue;
+        };
+        if name.trim() == chip_want {
+            let candidate = dir.join(filename);
+            if candidate.exists() {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
+/// Discover NVMe Composite temp inputs ordered by controller name (nvme0, nvme1, ...).
+fn find_nvme_temp_paths() -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir("/sys/class/hwmon") else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for dir in entries.flatten().map(|e| e.path()) {
+        let Ok(name) = fs::read_to_string(dir.join("name")) else {
+            continue;
+        };
+        if name.trim() != "nvme" {
+            continue;
+        }
+        let candidate = dir.join("temp1_input");
+        if !candidate.exists() {
+            continue;
+        }
+        // Sort by nvme controller directory name (e.g. "nvme0", "nvme1") so nvme0 is always first
+        let key = fs::read_link(dir.join("device"))
+            .ok()
+            .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+        found.push((key, candidate));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+fn find_hwmon_channel(spec: &str, prefix: &str) -> Option<PathBuf> {
+    if spec.is_empty() {
+        return None;
+    }
+    let (want_chip, want_chan) = spec.split_once('/').map_or((None, None), |(c, f)| (Some(c), Some(f)));
     let entries = fs::read_dir("/sys/class/hwmon").ok()?;
     let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     dirs.sort();
@@ -646,7 +803,7 @@ fn find_cpu_fan(spec: &str) -> Option<PathBuf> {
             .filter(|p| {
                 p.file_name()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.starts_with("fan") && n.ends_with("_input"))
+                    .is_some_and(|n| n.starts_with(prefix) && n.ends_with("_input"))
             })
             .collect();
         inputs.sort();
@@ -658,12 +815,13 @@ fn find_cpu_fan(spec: &str) -> Option<PathBuf> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| base.to_string());
-            if let Some(wf) = want_fan {
+            if let Some(wf) = want_chan {
                 if label == wf || base == wf {
                     return Some(inp);
                 }
-            } else if label.to_ascii_lowercase().contains("cpu")
-                || label.to_ascii_lowercase().contains("proc")
+            } else if prefix == "fan"
+                && (label.to_ascii_lowercase().contains("cpu")
+                    || label.to_ascii_lowercase().contains("proc"))
             {
                 return Some(inp);
             }
