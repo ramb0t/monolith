@@ -2,6 +2,7 @@
 name = "monolith"
 version = "0.3.0"
 edition = "2021"
+license = "MIT"
 default-run = "monolith"
 description = "Low-overhead native DRM/KMS hardware telemetry display and chassis RGB daemon"
 

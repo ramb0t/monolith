@@ -4,6 +4,12 @@ Low-overhead native Rust **DRM/KMS hardware telemetry display** and **chassis RG
 
 Designed to drive an internal 8.8" `480×1920@60Hz` HDMI case display on an otherwise idle AMD iGPU (`HDMI-A-3`) **completely isolated from KDE Plasma / KWin** — so no windows, popups, games, or mouse cursors ever reach the case screen — while simultaneously driving motherboard ARGB and DDR5 DRAM lighting over native `hidraw` and `i2c-dev` with no browser, no Python runtime, and no OpenRGB daemon.
 
+> **Scope note:** Monolith is built around my specific Linux desktop hardware (`480×1920` portrait HDMI panel on an AMD Ryzen iGPU + NVIDIA dGPU, `it8696` Super I/O, Gigabyte `IT5711` ARGB, and ENE DDR5 DRAM). It is shared as a clean, hackable reference implementation rather than a universal plug-and-play utility — expect to adjust `config.toml`, `10-drm-devices.conf`, and `CPUAffinity` in `monolith.service` for your own rig.
+
+<p align="center">
+  <img src="docs/preview.png" alt="Monolith live telemetry preview" width="220" />
+</p>
+
 See [CHANGELOG.md](CHANGELOG.md) for release history (current: **v0.3.0**).
 
 ---
@@ -71,7 +77,7 @@ If this is your first install (or `10-drm-devices.conf` changed), **log out and 
 ./uninstall.sh --purge  # also removes ~/.local/state/monolith/rgb.toml
 ```
 
-*(Adjust [`10-drm-devices.conf`](10-drm-devices.conf) if your discrete GPU sits at a different PCI address; check `ls -la /dev/dri/by-path/`.)*
+*(Adjust [`10-drm-devices.conf`](10-drm-devices.conf) if your discrete GPU sits at a different PCI address — check `ls -la /dev/dri/by-path/` — and adjust or remove `CPUAffinity=15 31` in [`monolith.service`](monolith.service) if your CPU has fewer than 16 cores / 32 threads.)*
 
 ---
 
@@ -87,7 +93,7 @@ systemctl --user restart monolith
 |---|---|---|---|
 | `[display]` | `drm_device` | `pci-0000:11:00.0-card` | Stable by-path DRM card for the case screen |
 | `[display]` | `connector` | `"HDMI-A-3"` | DRM connector name (`""` = first connected) |
-| `[display]` | `rotation` | `180` | Panel rotation (`0`, `90`, `180`, `270`) |
+| `[display]` | `rotation` | `0` | Panel rotation (`0`, `90`, `180`, `270`) |
 | `[display]` | `brightness` | `90` | Software brightness `0..100` |
 | `[display]` | `fps` / `fps_idle` | `60` / `30` | Active vs idle bar animation target FPS |
 | `[display]` | `graph_fps` | `8` | Smooth oscilloscope scroll rate for active sparklines (`0` = sample rate only) |
@@ -145,3 +151,10 @@ journalctl --user -u monolith -f
   # then log out and back in
   ```
 - **Experimental 60 FPS iGPU Shader PoC**: See [`docs/igpu-gles-notes.md`](docs/igpu-gles-notes.md) for benchmarks and how to run `gl_poc`.
+
+---
+
+## License
+
+- Source code: [MIT](LICENSE)
+- Bundled fonts (`assets/fonts/JetBrainsMono-*.ttf`): [SIL Open Font License 1.1](assets/fonts/OFL.txt) (JetBrains Mono)
